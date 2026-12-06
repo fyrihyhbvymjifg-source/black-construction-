@@ -75,6 +75,67 @@ async function evidence(db: PoolClient, id: string, stage: 'start' | 'end', imag
     telegram_file_id=excluded.telegram_file_id`, [id, stage, image.mime, hash, fileId]);
 }
 
+export type TelegramPhoto = { fileId: string; uniqueId: string };
+export type SubmittedPhoto = TelegramPhoto & { uploadHash?: string };
+export const cooldownPattern = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+export async function completedReport(db: PoolClient, actor: Actor, data: {
+  requestId: string; kind: Kind; account: string; cooldown: string;
+}, getPhotos: () => Promise<[SubmittedPhoto,SubmittedPhoto]>, origin?: {
+  sourceChat: string; sourceTopic: number; sourceMessage: number;
+}, previous?: { id: string; version: number }) {
+  requireRole(actor, 'deputy');
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 393))', [actor.id]);
+  let id: string;
+  let version = 1;
+  if (previous) {
+    const row = await lockReport(db,previous.id);
+    if (row.deputy_id !== actor.id) throw new Problem(404,'Отчёт не найден.');
+    if (row.status === 'submitted' && row.version === previous.version+1) return previous.id;
+    if (row.version !== previous.version || !['active','revision'].includes(row.status)) {
+      throw new Problem(409,'Отчёт уже изменился. Обновите страницу.');
+    }
+    id = previous.id;
+    version = row.version+1;
+    await db.query(`UPDATE reports SET kind=$2,account=$3,cooldown=$4,status='submitted',
+      ended_at=coalesce(ended_at,now()),submitted_at=now(),version=$5,review_note='' WHERE id=$1`,
+    [id,data.kind,data.account,data.cooldown,version]);
+    await db.query('DELETE FROM evidence WHERE report_id=$1', [id]);
+  } else {
+    const existing = (await db.query('SELECT id,deputy_id FROM reports WHERE request_id=$1', [data.requestId])).rows[0];
+    if (existing) {
+      if (existing.deputy_id !== actor.id) throw new Problem(409, 'Запрос уже использован.');
+      return existing.id as string;
+    }
+    id = randomUUID();
+    await db.query(`INSERT INTO reports(id,request_id,deputy_id,kind,status,account,cooldown,ended_at,submitted_at,version)
+      VALUES($1,$2,$3,$4,'submitted',$5,$6,now(),now(),1)`, [id,data.requestId,actor.id,data.kind,data.account,data.cooldown]);
+  }
+  const [first,second] = await getPhotos();
+  for (const [stage,photo] of [['start',first],['end',second]] as const) {
+    const hash = createHash('sha256').update('telegram-photo:' + photo.uniqueId).digest('hex');
+    const fingerprints = [...new Set([hash, photo.uploadHash ?? hash])];
+    for (const key of fingerprints) {
+      const result = await db.query(`INSERT INTO evidence_fingerprints(sha256,report_id,stage) VALUES($1,$2,$3)
+        ON CONFLICT(sha256) DO UPDATE SET sha256=excluded.sha256
+        WHERE evidence_fingerprints.report_id=excluded.report_id AND evidence_fingerprints.stage=excluded.stage`,
+      [key,id,stage]);
+      if (!result.rowCount) throw new Problem(409, 'Этот скриншот уже использован.');
+    }
+    await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id)
+      VALUES($1,$2,'image/jpeg',$3,$4)`, [id,stage,hash,photo.fileId]);
+  }
+  await enqueue(db, `report:${id}:${version}`, 'report', { id, version, ...origin });
+  await audit(db, actor.id, 'Отчёт отправлен', { report: id });
+  return id;
+}
+
+export async function deputyDebt(db: Pool | PoolClient, deputy: string) {
+  const result = await db.query(`SELECT coalesce(sum(amount),0)::text AS total
+    FROM payouts WHERE deputy_id=$1 AND paid_at IS NULL`, [deputy]);
+  return result.rows[0].total as string;
+}
+
 export async function take(db: PoolClient, actor: Actor, data: { requestId: string; kind: Kind; account: string; balanceBefore: number }, image: Image, store: StoreScreenshot) {
   requireRole(actor, 'deputy');
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 393))', [actor.id]);

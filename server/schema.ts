@@ -49,6 +49,28 @@ CREATE TABLE IF NOT EXISTS reports (
   review_note text NOT NULL DEFAULT '',
   version integer NOT NULL DEFAULT 0
 );
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS cooldown text
+  CHECK (cooldown ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+ALTER TABLE reports ALTER COLUMN balance_before DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS telegram_report_drafts (
+  chat_id text NOT NULL,
+  topic_id integer NOT NULL,
+  deputy_id text NOT NULL REFERENCES deputies,
+  details jsonb,
+  photos jsonb NOT NULL DEFAULT '[]',
+  album_id text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (chat_id, topic_id, deputy_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_report_inputs (
+  chat_id text NOT NULL,
+  message_id integer NOT NULL,
+  album_id text,
+  consumed boolean NOT NULL DEFAULT false,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS telegram_completed_albums ON telegram_report_inputs(chat_id,album_id) WHERE consumed;
 CREATE UNIQUE INDEX IF NOT EXISTS active_report_per_deputy
   ON reports(deputy_id) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS reports_deputy_start ON reports(deputy_id, started_at DESC);
@@ -86,6 +108,7 @@ CREATE TABLE IF NOT EXISTS payouts (
   paid_at timestamptz,
   CHECK (paid_at IS NULL OR authorized_at IS NOT NULL)
 );
+CREATE INDEX IF NOT EXISTS payouts_unpaid_deputy ON payouts(deputy_id) WHERE paid_at IS NULL;
 CREATE TABLE IF NOT EXISTS audit (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   actor text NOT NULL,

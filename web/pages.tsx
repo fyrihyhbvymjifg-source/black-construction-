@@ -1,21 +1,19 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, ClipboardList, Clock3, Landmark, Settings2, TrendingUp, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
-import { ActionForm, BuildSummary, Chart, Empty, Metric, Modal, Notice, Pagination, Panel, Photo, ReportList, StatusChip, Timer } from './ui.js';
-
-import { fileValues } from './construction.js';
+import { ActionForm, BuildSummary, Chart, Empty, Metric, Modal, Notice, Pagination, Panel, Photo, ReportList, StatusChip } from './ui.js';
 
 type Refresh = (message?: string) => Promise<void>;
 type SelectReport = (report: Report) => void;
 
-export function Overview({ data, days, setDays, select, openReports, take, offset }: {
-  data?: Dashboard; days: number; setDays: (n:number)=>void; select:SelectReport; openReports:()=>void; take:()=>void; offset:number;
+export function Overview({ data, days, setDays, select, openReports, take }: {
+  data?: Dashboard; days: number; setDays: (n:number)=>void; select:SelectReport; openReports:()=>void; take:()=>void;
 }) {
   const personal = data?.actor.role === 'deputy';
   const total = data?.total;
   const active = data?.active;
   return <>
-    <div className="metrics">
+    <div className={personal ? 'metrics' : 'metrics metrics-company'}>
       {personal ? <>
         <Metric icon={TrendingUp} label="Начислено премий" value={Number(total?.accrued)} note="По одобренным отчётам"/>
         <Metric icon={Banknote} label="Выплачено" value={Number(total?.paid)} note="Подтверждено в игре" tone="blue"/>
@@ -24,11 +22,11 @@ export function Overview({ data, days, setDays, select, openReports, take, offse
         <Metric icon={TrendingUp} label="Общая прибыль" value={total && Number(total.revenue)-Number(total.accrued)} note="Оборот за вычетом премий"/>
         <Metric icon={Landmark} label="Оборот компании" value={total && Number(total.revenue)} note="Доход по одобренным стройкам" tone="blue"/>
         <Metric icon={Wallet} label="Казна компании" value={total && Number(total.revenue)-Number(total.paid)} note="Оборот за вычетом выплат" tone="green"/>
+        <Metric icon={Banknote} label="К выплате" value={total && Number(total.accrued)-Number(total.paid)} note="Долг перед заместителями" tone="blue"/>
       </>}
     </div>
-    {personal && <Panel title={active ? 'Текущая стройка' : 'Новая стройка'} subtitle={active ? kindLabels[active.kind] + ' · ' + dt(active.started_at,data?.company.timezone) : 'Выберите тип и загрузите скриншот начала'}
-      action={<button className="primary" onClick={active ? () => select(active) : take}>{active ? 'Подать отчёт' : 'Взять стройку'}<ArrowRight size={17}/></button>}>
-      {active && <div className="active-timer"><Clock3 size={21}/><Timer start={active.started_at} offset={offset}/></div>}
+    {personal && <Panel title={active ? 'Черновик отчёта' : 'Отчёт о стройке'} subtitle={active ? 'Черновик можно отправить с двумя скриншотами' : 'После стройки приложите два скриншота'}
+      action={<button className="primary" onClick={active ? () => select(active) : take}>{active ? 'Продолжить отчёт' : 'Подать отчёт'}<ArrowRight size={17}/></button>}>
     </Panel>}
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
     <Panel title="Последние отчёты" subtitle="Статусы и история строительных работ" action={<button className="text-button" onClick={openReports}>Все отчёты <ArrowRight size={17}/></button>}>
@@ -39,33 +37,20 @@ export function Overview({ data, days, setDays, select, openReports, take, offse
   </>;
 }
 
-export function ReportDialog({ report, data, close, refresh, offset }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh;offset:number}) {
+export function ReportDialog({ report, data, close, refresh }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh}) {
   const owner = data.actor.role === 'owner';
-  const canSubmit = !owner && report.status === 'revision';
   const [decision,setDecision] = useState('approved');
   return <Modal title={kindLabels[report.kind]+' стройка'} close={close}>
     <div className="report-meta"><StatusChip report={report}/><span>#{report.id.slice(0,8).toUpperCase()} · {report.nickname}</span></div>
     <dl className="details">
-      <div><dt>Начало</dt><dd>{dt(report.started_at,data.company.timezone)}</dd></div>
-      <div><dt>{report.ended_at ? 'Завершение' : 'Таймер'}</dt><dd>{report.ended_at ? dt(report.ended_at,data.company.timezone) : <Timer start={report.started_at} offset={offset}/>}</dd></div>
+      {report.ended_at && <div><dt>Дата отчёта</dt><dd>{dt(report.ended_at,data.company.timezone)}</dd></div>}
       <div><dt>Игровой счёт</dt><dd>{report.account}</dd></div>
-      <div><dt>Баланс до начала</dt><dd>{rub(report.balance_before)}</dd></div>
-      {report.balance_after !== null && <div><dt>Баланс после</dt><dd>{rub(report.balance_after)}</dd></div>}
+      {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
       <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? data.rates[report.kind].premium)}</dd></div>
     </dl>
     <div className="photos"><Photo id={report.id} stage="start"/>{report.has_end && <Photo id={report.id} stage="end"/>}</div>
     {report.comment && <p className="report-note">{report.comment}</p>}
     {report.review_note && <Notice>{report.review_note}</Notice>}
-    {canSubmit && <ActionForm label="Отправить на проверку" submit={async form => {
-      form.set('version', String(report.version));
-      await api('/reports/'+report.id+'/submit','POST',fileValues(form));
-      await refresh('Отчёт отправлен');close();
-    }}>
-      <label>Новый скриншот начала<input type="file" name="start" accept="image/png,image/jpeg,image/webp"/></label>
-      <label>Новый скриншот завершения<input type="file" name="end" accept="image/png,image/jpeg,image/webp"/></label>
-      <label>Баланс после стройки, ₽<input name="balanceAfter" inputMode="numeric" pattern="[0-9]{1,12}" required defaultValue={report.balance_after ?? ''}/></label>
-      <label>Комментарий<textarea name="comment" rows={2} maxLength={750} defaultValue={report.comment}/></label>
-    </ActionForm>}
     {owner && report.status === 'submitted' && <ActionForm label={decision==='approved'?'Одобрить и начислить премию':'Сохранить решение'} submit={async form => {
       const result = await api<{message:string}>('/reports/'+report.id+'/review','POST',{decision,version:report.version,note:String(form.get('note'))});
       await refresh(result.message);close();

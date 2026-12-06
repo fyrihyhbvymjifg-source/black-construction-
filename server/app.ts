@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import express, { type Request } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
@@ -5,9 +6,9 @@ import { resolve } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
-import { telegramScreenshots, type ScreenshotStore } from './bot.js';
+import { authenticWebhook, handleUpdate, telegramApi, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
 import type { Config } from './config.js';
-import { actorFor, audit, company, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
+import { actorFor, audit, company, completedReport, cooldownPattern, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
 const text = (length: number) => z.string().trim().min(1).max(length);
 const optionalText = (length: number) => z.string().trim().max(length).default('');
@@ -24,7 +25,7 @@ async function screenshot(req: Request, name: string, required?: false): Promise
 async function screenshot(req: Request, name: string, required = false): Promise<ReturnType<typeof imageFrom> | undefined> {
   const file = (req.files as Record<string, Express.Multer.File[]> | undefined)?.[name]?.[0];
   if (!file) {
-    if (required) throw new Problem(400, 'Добавьте скриншот начала.');
+    if (required) throw new Problem(400, name === 'end' ? 'Добавьте второй скриншот.' : 'Добавьте первый скриншот.');
     return undefined;
   }
   imageFrom(file.buffer);
@@ -36,8 +37,8 @@ async function screenshot(req: Request, name: string, required = false): Promise
   } catch { throw new Problem(400, 'Не удалось прочитать скриншот. Попробуйте другой файл.'); }
 }
 
-export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> | null,
-  screenshots?: ScreenshotStore) {
+export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> & Partial<Pick<Config,'PUBLIC_URL' | 'TELEGRAM_WEBHOOK'>>) | null,
+  screenshots?: ScreenshotStore, telegramTransport?: TelegramCall) {
   const storage = screenshots ?? (config && telegramScreenshots(config.BOT_TOKEN));
   const app = express();
   const api = express.Router();
@@ -50,6 +51,20 @@ export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 
   app.get('/api/health', async (_req, res) => {
     if (pool) await pool.query('SELECT 1');
     res.json({ ok: true, mode: pool ? 'telegram' : 'preview' });
+  });
+  app.post('/telegram/webhook', express.json({ limit:'128kb' }), async (req,res) => {
+    if (!pool || !config?.PUBLIC_URL || !config.TELEGRAM_WEBHOOK ||
+      !authenticWebhook(config.BOT_TOKEN,req.get('X-Telegram-Bot-Api-Secret-Token'))) {
+      throw new Problem(403,'Доступ закрыт.');
+    }
+    if (!Number.isSafeInteger(req.body?.update_id)) throw new Problem(400,'Некорректное обновление Telegram.');
+    try {
+      await handleUpdate(pool,telegramTransport ?? telegramApi(config.BOT_TOKEN),
+        { OWNER_ID:config.OWNER_ID,PUBLIC_URL:config.PUBLIC_URL },req.body);
+    } catch (error) {
+      if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;
+    }
+    res.sendStatus(204);
   });
   app.use('/api', api);
   api.use(express.json({ limit: '32kb' }));
@@ -89,14 +104,29 @@ export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 
     uploads.fields([{ name: 'start', maxCount: 1 }]), async (req, res) => {
       const data = z.object({ requestId: id, kind: z.enum(['high','medium']), account: text(64), balanceBefore: money }).parse(req.body);
       const photo = await screenshot(req, 'start', true);
-      res.json({ id: await change(res.locals.actor, (db, actor) => take(db, actor, data, photo, (stage,image) => storage!.upload(actor.id,stage,image))) });
+      res.json({ id: await change(res.locals.actor, (db, actor) => take(db, actor, data, photo, (stage,image) => storage!.upload(actor.id,stage,image).then(photo=>photo.fileId))) });
+    });
+  api.post(['/reports/complete','/reports/:id/complete'], (_req,res,next) => { requireRole(res.locals.actor,'deputy');next(); },
+    uploads.fields([{name:'start',maxCount:1},{name:'end',maxCount:1}]), async (req,res) => {
+      const data = z.object({requestId:id,kind:z.enum(['high','medium']),
+        account:z.string().trim().regex(/^\d{1,32}$/),cooldown:z.string().regex(cooldownPattern)}).parse(req.body);
+      const previous = req.params.id === undefined ? undefined : {id:id.parse(req.params.id),version:version.parse(req.body.version)};
+      const [first,second] = await Promise.all([screenshot(req,'start',true),screenshot(req,'end',true)]);
+      const firstHash = createHash('sha256').update(first.bytes).digest('hex');
+      const secondHash = createHash('sha256').update(second.bytes).digest('hex');
+      if (firstHash === secondHash) throw new Problem(409,'Добавьте два разных скриншота.');
+      const report = await change(res.locals.actor,(db,actor)=>completedReport(db,actor,data,async()=>[
+        {...await storage!.upload(actor.id,'start',first),uploadHash:firstHash},
+        {...await storage!.upload(actor.id,'end',second),uploadHash:secondHash},
+      ],undefined,previous));
+      res.json({id:report});
     });
   api.post('/reports/:id/submit', (_req, res, next) => { requireRole(res.locals.actor, 'deputy'); next(); },
     uploads.fields([{ name: 'start', maxCount: 1 }, { name: 'end', maxCount: 1 }]), async (req, res) => {
       const report = id.parse(req.params.id);
       const data = z.object({ version, balanceAfter: money, comment: optionalText(750) }).parse(req.body);
       const [end, start] = await Promise.all([screenshot(req, 'end'), screenshot(req, 'start')]);
-      await change(res.locals.actor, (db, actor) => submit(db, actor, report, data, end, start, (stage,image) => storage!.upload(actor.id,stage,image)));
+      await change(res.locals.actor, (db, actor) => submit(db, actor, report, data, end, start, (stage,image) => storage!.upload(actor.id,stage,image).then(photo=>photo.fileId)));
       res.json({ ok: true });
     });
   api.post('/reports/:id/review', async (req, res) => {

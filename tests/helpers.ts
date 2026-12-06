@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:net';
@@ -39,27 +39,38 @@ export async function setup() {
     initdbFlags:['--locale=C','--encoding=UTF8'],
   });
   const pool = db ? new pg.Pool({host:'127.0.0.1',port,user:'test_runner',password,database:'postgres'}) : new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});
+  const clients = new Set<pg.PoolClient>();
+  pool.on('connect',client=>{
+    clients.add(client);
+    client.once('end',()=>clients.delete(client));
+  });
+  async function endPool() {
+    const sockets = Promise.all([...clients].map(client=>once(client,'end')));
+    await pool.end();
+    await sockets;
+  }
   try {
     if (db) { await db.initialise(); await db.start(); }
     await migrate(pool);
   } catch (error) {
-    await pool.end();
+    await endPool();
     if (db) await db.stop().catch(()=>{});
     throw error;
   }
   const telegramFiles = new Map<string,Buffer>();
-  const server = createApp(pool,{BOT_TOKEN:testKey,OWNER_ID:String(owner)},{
+  const telegramMessages: unknown[] = [];
+  const server = createApp(pool,{BOT_TOKEN:testKey,OWNER_ID:String(owner),PUBLIC_URL:'https://example.com/',TELEGRAM_WEBHOOK:true},{
     async upload(_chat,_stage,image) {
       const fileId = 'telegram-photo-'+randomUUID();
       telegramFiles.set(fileId,image.bytes);
-      return fileId;
+      return { fileId, uniqueId:createHash('sha256').update(image.bytes).digest('hex') };
     },
     async download(fileId) {
       const bytes = telegramFiles.get(fileId);
       if (!bytes) throw new Problem(404, 'Скриншот не найден.');
       return bytes;
     },
-  }).listen(0,'127.0.0.1');
+  },async <T>(_method: string,payload:unknown)=>{telegramMessages.push(payload);return undefined as T;}).listen(0,'127.0.0.1');
   await once(server,'listening');
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   async function call(path: string, id = owner, method = 'GET', body?: object, init?: string) {
@@ -69,10 +80,16 @@ export async function setup() {
   }
   async function close() {
     await new Promise<void>(resolve => server.close(()=>resolve()));
-    await pool.end();
+    await endPool();
     await db?.stop();
   }
-  return {url,pool,call,close};
+  async function webhook(update: object, valid = true) {
+    const secret = createHmac('sha256',testKey).update('black-construction-webhook-v1').digest('hex');
+    return fetch(url+'/telegram/webhook',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':valid?secret:'incorrect'},
+      body:JSON.stringify(update)});
+  }
+  return {url,pool,call,close,webhook,telegramMessages};
 }
 export function image(color: string) {
   return sharp({create:{width:24,height:24,channels:3,background:color}}).png().toBuffer();

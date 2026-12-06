@@ -37,7 +37,7 @@ export function Metric({ icon: Icon, label, value, note, tone = 'gold' }: {
   </div>;
 }
 export function Panel({ title, subtitle, action, children, className = '' }: {
-  title: string; subtitle?: string; action?: ReactNode; children: ReactNode; className?: string;
+  title: string; subtitle?: string; action?: ReactNode; children?: ReactNode; className?: string;
 }) {
   return <section className={'card panel ' + className}><header className="panel-title"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</header>{children}</section>;
 }

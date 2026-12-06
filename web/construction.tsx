@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, Camera, Check, Clock3, FileCheck2, Wallet } from 'lucide-react';
-import { api, dt, kindLabels, rub, type Dashboard, type Kind, type Report } from './api.js';
-import { ActionForm, motion, Photo, Timer } from './ui.js';
+import { api, kindLabels, rub, type Dashboard, type Kind, type Report } from './api.js';
+import { ActionForm, motion, Notice } from './ui.js';
 import './construction.css';
 
 const imageTypes = 'image/png,image/jpeg,image/webp';
-const steps = ['Тип стройки', 'Игровой счёт', 'Начало стройки', 'Завершение стройки', 'Проверка отчёта'];
+const steps = ['Тип стройки', 'Игровой счёт', 'Два скриншота', 'Окончание КД', 'Проверка отчёта'];
 type Refresh = (message?: string) => Promise<void>;
 
 export function LaunchScreen() {
@@ -31,19 +31,19 @@ function ConstructionFrame({ step, close, back, children }: {step:number;close:(
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog ref={ref} className="construction-dialog" aria-label="Новая стройка"
+  return <dialog ref={ref} className="construction-dialog" aria-label="Отчёт о стройке"
     onCancel={event => {event.preventDefault();close();}} onClick={event => { if (event.target===event.currentTarget) close(); }}>
     <div className="construction-sheet">
       <header className="construction-header">
         <button type="button" className="construction-back" aria-label={back?'Предыдущий шаг':'Закрыть'} onClick={back ?? close}><ArrowLeft size={22}/></button>
-        <div><h2>Новая стройка</h2><p>Подача отчёта о выполнении</p></div>
+        <div><h2>Отчёт о стройке</h2><p>Строительная компания Kristvave</p></div>
         <span className="construction-count">{step}/5</span>
       </header>
       <ol className="construction-steps" aria-label="Шаги отчёта">
         {steps.map((label,i)=><li key={label} aria-current={step===i+1?'step':undefined} aria-label={label}
           className={step>i+1?'done':step===i+1?'current':''}>{step>i+1?<Check size={15}/>:i+1}</li>)}
       </ol>
-      <motion.div key={step} initial={{ opacity:0, y:5 }} animate={{ opacity:1, y:0 }} transition={{ duration:.2 }} className="construction-stage">
+      <motion.div key={step} initial={{ opacity:0 }} animate={{ opacity:1 }} transition={{ duration:.19 }} className="construction-stage">
         <h3>{steps[step-1]}</h3>
         {children}
       </motion.div>
@@ -59,15 +59,34 @@ export function fileValues(form: FormData) {
   return form;
 }
 
-export function TakeDialog({ data, close, refresh }: {data:Dashboard;close:()=>void;refresh:Refresh}) {
+function ScreenshotPicker({number,file,choose}: {number:1|2;file?:File;choose:(file?:File)=>void}) {
+  const [preview,setPreview] = useState('');
+  useEffect(() => {
+    if (!file) {setPreview('');return;}
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  },[file]);
+  const label = `Скриншот ${number}`;
+  return <label className="construction-upload construction-picker">
+    {preview ? <img src={preview} alt=""/> : <Camera size={24}/>}
+    <span>{label}</span>
+    <small>{file?.name ?? 'Нажмите, чтобы выбрать'}</small>
+    <input aria-label={label} type="file" accept={imageTypes} required={!file} onChange={event=>choose(event.target.files?.[0])}/>
+  </label>;
+}
+
+export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;report?:Report;close:()=>void;refresh:Refresh}) {
   const requestId = useRef(crypto.randomUUID());
   const [step,setStep] = useState(1);
-  const [kind,setKind] = useState<Kind>('high');
-  const [account,setAccount] = useState('');
-  const [balance,setBalance] = useState('');
-  const [photo,setPhoto] = useState<File>();
+  const [kind,setKind] = useState<Kind>(report?.kind ?? 'medium');
+  const [account,setAccount] = useState(report?.account ?? '');
+  const [first,setFirst] = useState<File>();
+  const [second,setSecond] = useState<File>();
+  const [cooldown,setCooldown] = useState(report?.cooldown ?? '');
   return <ConstructionFrame step={step} close={close} back={step>1?()=>setStep(step-1):undefined}>
     {step===1 && <>
+      {report?.review_note && <Notice>{report.review_note}</Notice>}
       <div className="construction-types">
         {(['high','medium'] as const).map(item=><button type="button" key={item} onClick={()=>setKind(item)}
           aria-pressed={kind===item} className={kind===item?'selected':''}>
@@ -77,63 +96,46 @@ export function TakeDialog({ data, close, refresh }: {data:Dashboard;close:()=>v
       <button type="button" className="construction-primary" onClick={()=>setStep(2)}>Далее <ArrowRight size={22}/></button>
     </>}
     {step===2 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
-      const enteredAccount = String(form.get('account')).trim();
-      if (!enteredAccount) throw new Error('Введите игровой банковский счёт.');
-      setAccount(enteredAccount); setBalance(String(form.get('balanceBefore'))); setStep(3);
+      setAccount(String(form.get('account')));setStep(3);
     }}>
-      <div className="construction-info"><Wallet size={19}/><span>Укажи счёт и баланс перед началом работ.</span></div>
-      <label>Игровой банковский счёт<input name="account" required maxLength={64} defaultValue={account}/></label>
-      <label>Баланс до начала, ₽<input name="balanceBefore" inputMode="numeric" pattern="[0-9]{1,12}" required defaultValue={balance}/></label>
+      <div className="construction-info"><Wallet size={19}/><span>Nick_Name: <strong>{data.actor.name}</strong></span></div>
+      <label>Игровой банковский счёт<input name="account" required inputMode="numeric" pattern="[0-9]{1,32}" maxLength={32} defaultValue={account}/></label>
     </ActionForm>}
-    {step===3 && <ActionForm valueClass="construction-primary" label="Начать стройку" submit={async form=>{
-      form.set('requestId',requestId.current); form.set('kind',kind); form.set('account',account); form.set('balanceBefore',balance);
-      if (photo) form.set('start',photo);
-      await api('/reports','POST',fileValues(form)); await refresh('Стройка начата'); close();
+    {step===3 && <ActionForm valueClass="construction-primary" label="Далее" submit={async ()=>{
+      if (!first || !second) throw new Error('Добавьте оба скриншота.');
+      if ([first,second].some(file=>file.size>8*1024*1024)) throw new Error('Максимальный размер одного скриншота — 8 МБ.');
+      setStep(4);
     }}>
-      <div className="construction-info"><Clock3 size={19}/><span>Таймер запустится после сохранения скриншота.</span></div>
-      <label className="construction-upload"><Camera size={24}/><span>Скриншот начала</span>
-        <input name="start" type="file" accept={imageTypes} required={!photo} onChange={event=>setPhoto(event.target.files?.[0])}/>
-        {photo && <small>{photo.name}</small>}
-      </label>
+      <p className="construction-hint">Загрузите оба скриншота за один раз.</p>
+      <div className="construction-pickers">
+        <ScreenshotPicker number={1} file={first} choose={setFirst}/>
+        <ScreenshotPicker number={2} file={second} choose={setSecond}/>
+      </div>
     </ActionForm>}
-  </ConstructionFrame>;
-}
-
-export function FinishDialog({ report, data, close, refresh, offset }: {
-  report:Report;data:Dashboard;close:()=>void;refresh:Refresh;offset:number;
-}) {
-  const [finish,setFinish] = useState<{balance:string;comment:string;photo:File}>();
-  const [step,setStep] = useState(4);
-  return <ConstructionFrame step={step} close={close} back={step===5?()=>setStep(4):undefined}>
     {step===4 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
-      const photo = fileValues(form).get('end') ?? finish?.photo;
-      if (!(photo instanceof File)) throw new Error('Добавь скриншот завершения.');
-      setFinish({ balance:String(form.get('balanceAfter')), comment:String(form.get('comment')), photo });
-      setStep(5);
+      setCooldown(String(form.get('cooldown')));setStep(5);
     }}>
-      <div className="construction-info construction-time"><Clock3 size={19}/><span>Время в работе</span><Timer start={report.started_at} offset={offset}/></div>
-      <label>Баланс после стройки, ₽<input name="balanceAfter" inputMode="numeric" pattern="[0-9]{1,12}" required defaultValue={finish?.balance}/></label>
-      <label className="construction-upload"><Camera size={24}/><span>Скриншот завершения</span>
-        <input name="end" type="file" accept={imageTypes} required={!finish}/>
-        {finish && <small>Выбран: {finish.photo.name}</small>}
-      </label>
-      <label>Комментарий<textarea name="comment" rows={2} maxLength={750} defaultValue={finish?.comment}/></label>
+      <div className="construction-info"><Clock3 size={19}/><span>Укажите время по игровому времени.</span></div>
+      <label>Окончание КД<input name="cooldown" type="time" required defaultValue={cooldown}/></label>
     </ActionForm>}
-    {step===5 && finish && <ActionForm valueClass="construction-primary" label="Отправить на проверку" submit={async form=>{
-      form.set('version',String(report.version)); form.set('balanceAfter',finish.balance); form.set('comment',finish.comment); form.set('end',finish.photo);
-      await api('/reports/'+report.id+'/submit','POST',fileValues(form));
-      await refresh('Отчёт отправлен');close();
+    {step===5 && first && second && <ActionForm valueClass="construction-primary" label="Отправить в Telegram" submit={async form=>{
+      form.set('requestId',requestId.current);form.set('kind',kind);form.set('account',account);
+      form.set('cooldown',cooldown);form.set('start',first);form.set('end',second);
+      if (report) form.set('version',String(report.version));
+      await api(report ? '/reports/'+report.id+'/complete' : '/reports/complete','POST',fileValues(form));
+      await refresh('Отчёт отправлен в Telegram');close();
     }}>
-      <div className="construction-info"><FileCheck2 size={19}/><span>{kindLabels[report.kind]} стройка</span></div>
+      <div className="construction-info"><FileCheck2 size={19}/><span>{kindLabels[kind]} стройка</span></div>
       <dl className="details construction-summary">
-        <div><dt>Начало</dt><dd>{dt(report.started_at,data.company.timezone)}</dd></div>
-        <div><dt>Игровой счёт</dt><dd>{report.account}</dd></div>
-        <div><dt>Баланс до начала</dt><dd>{rub(report.balance_before)}</dd></div>
-        <div><dt>Баланс после стройки</dt><dd>{rub(finish.balance)}</dd></div>
-        <div><dt>Премия после одобрения</dt><dd><Banknote size={15}/> {rub(data.rates[report.kind].premium)}</dd></div>
+        <div><dt>Nick_Name</dt><dd>{data.actor.name}</dd></div>
+        <div><dt>Банковский счёт</dt><dd>{account}</dd></div>
+        <div><dt>Сумма за стройку</dt><dd><Banknote size={15}/> {rub(data.rates[kind].premium)}</dd></div>
+        <div><dt>К выплате по принятым отчётам</dt><dd>{rub(Number(data.total.accrued)-Number(data.total.paid))}</dd></div>
+        <div><dt>Окончание КД</dt><dd>{cooldown}</dd></div>
       </dl>
-      <div className="construction-evidence"><Photo id={report.id} stage="start"/><div><Check size={18}/><span>Скриншот завершения<span className="evidence-name">{finish.photo.name}</span></span></div></div>
-      {finish.comment && <p className="report-note">{finish.comment}</p>}
+      <div className="construction-evidence">{[first,second].map((file,i)=><div key={i}>
+        <Check size={17}/><span>Скриншот {i+1}<span className="evidence-name">{file.name}</span></span>
+      </div>)}</div>
     </ActionForm>}
   </ConstructionFrame>;
 }

@@ -3,7 +3,7 @@ export type Status = 'active' | 'submitted' | 'revision' | 'approved' | 'rejecte
 export type Totals = { total: number; high: number; medium: number; revenue: string; accrued: string; paid: string };
 export type Report = {
   id: string; kind: Kind; status: Status; nickname: string; deputy_id: string; started_at: string; ended_at: string | null;
-  account: string; balance_before: string; balance_after: string | null; version: number; review_note: string;
+  account: string; cooldown: string | null; balance_before: string | null; balance_after: string | null; version: number; review_note: string;
   comment: string; premium: string | null; paid_at: string | null; authorized_at: string | null; has_end: boolean;
 };
 export type Warning = { id: number; reason: string; created_at: string };

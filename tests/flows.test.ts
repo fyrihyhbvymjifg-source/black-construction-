@@ -200,3 +200,74 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.deepEqual(Buffer.from(await result.arrayBuffer()),original);
   });
 });
+
+test('Отчёт из темы Telegram и из Mini App без балансов', async t => {
+  const { call,pool,close,webhook,telegramMessages } = await setup();
+  t.after(close);
+  const post = (path:string,body:object,from=owner) => call(path,from,'POST',body);
+  assert.equal((await post('/owner/team',{telegramId:String(deputy),nickname:'Merri_Vilson',weeklyNorm:5})).status,200);
+  const group = -1001234000;
+  await pool.query('UPDATE company SET group_id=$1,reports_topic=3', [String(group)]);
+  const formText = '1.Nick_Name: Merri_Vilson\n2.Банковский счёт: 330772\n3. Стройка: Средняя\n4.Сумма за стройку: 999.000\n5.Общая сумма: 999.000\n6.Окончание кд: 15:51';
+  const base = {from:{id:deputy},chat:{id:group,type:'supergroup'},message_thread_id:3};
+  const text = { update_id:700,message:{...base,message_id:310,text:formText} };
+  const photos = [1,2].map(n=>({update_id:700+n,message:{
+    ...base,message_id:310+n,media_group_id:'album',
+    photo:[{file_id:'telegram-file-'+n,file_unique_id:'unique-'+n}],
+  }}));
+  assert.equal((await webhook(text,false)).status,403);
+  assert.equal((await webhook({update_id:699,message:{...base,message_id:309,text:'/report@BlackConstructionManagerBot'}})).status,204);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/Добавьте два фото/);
+  assert.equal((await webhook(text)).status,204);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/Форма получена/);
+  assert.equal((await webhook(photos[0])).status,204);
+  assert.equal((await webhook(photos[1])).status,204);
+  assert.equal((await webhook(photos[1])).status,204);
+  const results = await pool.query('SELECT id,cooldown,kind,balance_before,status FROM reports');
+  const native = results.rows[0];
+  assert.equal(results.rows.length,1);
+  assert.deepEqual({ ...native,id:undefined },{ id:undefined,cooldown:'15:51',kind:'medium',balance_before:null,status:'submitted' });
+  assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'0');
+
+  const captured: {method:string;payload: unknown}[] = [];
+  const send: TelegramCall = async (method,payload) => {
+    captured.push({method,payload}); return undefined as never;
+  };
+  await deliverNext(pool,send);
+  assert.equal(captured.length,1);
+  assert.equal(captured[0].method,'sendMessage');
+  assert.match(JSON.stringify(captured[0].payload),/reply_parameters.*311/);
+  assert.match(JSON.stringify(captured[0].payload),/Сумма за стройку: 250/);
+  assert.doesNotMatch(JSON.stringify(captured[0].payload),/999|Баланс/);
+
+  await handleUpdate(pool,send,{OWNER_ID:String(owner),PUBLIC_URL:'https://example.com'},{
+    update_id:710,callback_query:{id:'approve',from:{id:owner},data:'a:'+native.id+':1',
+      message:{chat:{id:group,type:'supergroup'},message_id:318,text:(captured[0].payload as {text:string}).text}},
+  });
+  const withStatus = captured.find(event=>event.method==='editMessageText');
+  assert.match(JSON.stringify(withStatus?.payload),/Общая сумма: 250.*Принят и учтён в прибыли/);
+  const totals = (await (await call('/dashboard')).json()).total;
+  assert.equal(Number(totals.revenue)-Number(totals.accrued),250000);
+
+  const entries = {requestId:randomUUID(),account:'330772',kind:'high',cooldown:'22:05'};
+  const attachments = {start:'#13b03c',end:'#6d53ff'};
+  const first = await post('/reports/complete',await form(entries,attachments),deputy);
+  const second = await post('/reports/complete',await form(entries,attachments),deputy);
+  assert.equal(first.status,200);
+  assert.equal(second.status,200);
+  assert.equal((await first.json()).id,(await second.json()).id);
+  assert.equal((await post('/reports/complete',await form({...entries,cooldown:'99:99'},attachments),deputy)).status,400);
+  const photosInDatabase = await pool.query('SELECT bytes,telegram_file_id FROM evidence');
+  assert.equal(photosInDatabase.rows.length,4);
+  assert.ok(photosInDatabase.rows.every(photo=>photo.bytes===null && photo.telegram_file_id));
+
+  const caption = formText.replace('15:51','16:52');
+  for (const n of [1,2]) {
+    const update = {update_id:740+n,message:{
+      ...base,message_id:340+n,media_group_id:'caption-album',
+      ...(n===1 ? {caption} : {}),photo:[{file_id:'caption-file-'+n,file_unique_id:'caption-unique-'+n}],
+    }};
+    assert.equal((await webhook(update)).status,204);
+  }
+  assert.equal((await pool.query("SELECT count(*) FROM reports WHERE cooldown='16:52'")).rows[0].count,'1');
+});
