@@ -9,7 +9,7 @@ const config = z.object({
 });
 export type Config = z.infer<typeof config>;
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
-  const result = config.safeParse(env);
+  const result = config.safeParse({ ...env, PUBLIC_URL: env.PUBLIC_URL || env.RENDER_EXTERNAL_URL });
   if (!result.success) {
     throw new Error('Проверьте переменные: ' + result.error.issues.map(issue => issue.path.join('.')).join(', '));
   }
