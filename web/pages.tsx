@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, ClipboardList, Clock3, Landmark, Settings2, TrendingUp, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
 import { ActionForm, BuildSummary, Chart, Empty, Metric, Modal, Notice, Pagination, Panel, Photo, ReportList, StatusChip, Timer } from './ui.js';
+
+import { fileValues } from './construction.js';
 
 type Refresh = (message?: string) => Promise<void>;
 type SelectReport = (report: Report) => void;
@@ -37,33 +39,9 @@ export function Overview({ data, days, setDays, select, openReports, take, offse
   </>;
 }
 
-function fileValues(form: FormData) {
-  for (const [name,value] of [...form]) {
-    if (value instanceof File && !value.size) form.delete(name);
-    if (value instanceof File && value.size > 8*1024*1024) throw new Error('Размер скриншота превышает 8 МБ.');
-  }
-  return form;
-}
-export function TakeDialog({ data, close, refresh }: {data:Dashboard;close:()=>void;refresh:Refresh}) {
-  const requestId = useRef(crypto.randomUUID());
-  const [kind,setKind] = useState<Kind>('high');
-  return <Modal title="Взять стройку" close={close}><ActionForm label="Начать стройку" submit={async form => {
-    form.set('requestId',requestId.current); form.set('kind',kind);
-    await api('/reports','POST',fileValues(form)); await refresh('Стройка начата'); close();
-  }}>
-    <div className="kind-picker">{(['high','medium'] as const).map(item => <button type="button" className={kind===item?'selected':''} key={item} onClick={() => setKind(item)} aria-pressed={kind===item}>
-      <Building2 size={19}/><strong>{kindLabels[item]}</strong><small>Премия {rub(data.rates[item].premium)}</small>
-    </button>)}</div>
-    <label>Игровой банковский счёт<input name="account" required maxLength={64}/></label>
-    <label>Баланс до начала, ₽<input name="balanceBefore" inputMode="numeric" pattern="[0-9]{1,12}" required/></label>
-    <label>Скриншот начала<input name="start" type="file" accept="image/png,image/jpeg,image/webp" required/></label>
-  </ActionForm></Modal>;
-}
-
 export function ReportDialog({ report, data, close, refresh, offset }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh;offset:number}) {
   const owner = data.actor.role === 'owner';
-  const canSubmit = !owner && ['revision','active'].includes(report.status);
-  const revise = report.status === 'revision';
+  const canSubmit = !owner && report.status === 'revision';
   const [decision,setDecision] = useState('approved');
   return <Modal title={kindLabels[report.kind]+' стройка'} close={close}>
     <div className="report-meta"><StatusChip report={report}/><span>#{report.id.slice(0,8).toUpperCase()} · {report.nickname}</span></div>
@@ -83,8 +61,8 @@ export function ReportDialog({ report, data, close, refresh, offset }: {report:R
       await api('/reports/'+report.id+'/submit','POST',fileValues(form));
       await refresh('Отчёт отправлен');close();
     }}>
-      {revise && <label>Новый скриншот начала<input type="file" name="start" accept="image/png,image/jpeg,image/webp"/></label>}
-      <label>{revise ? 'Новый скриншот завершения' : 'Скриншот завершения'}<input type="file" name="end" accept="image/png,image/jpeg,image/webp" required={!revise}/></label>
+      <label>Новый скриншот начала<input type="file" name="start" accept="image/png,image/jpeg,image/webp"/></label>
+      <label>Новый скриншот завершения<input type="file" name="end" accept="image/png,image/jpeg,image/webp"/></label>
       <label>Баланс после стройки, ₽<input name="balanceAfter" inputMode="numeric" pattern="[0-9]{1,12}" required defaultValue={report.balance_after ?? ''}/></label>
       <label>Комментарий<textarea name="comment" rows={2} maxLength={750} defaultValue={report.comment}/></label>
     </ActionForm>}

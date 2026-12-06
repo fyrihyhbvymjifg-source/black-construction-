@@ -47,8 +47,11 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   await deputyPage.getByRole('button',{name:'Взять стройку'}).first().click();
   dialog = deputyPage.getByRole('dialog');
   await dialog.getByRole('button',{name:/Средняя/}).click();
+  if (process.env.BC_DESIGN_SCREENSHOTS) await deputyPage.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/wizard.png'});
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
   await dialog.getByLabel('Игровой банковский счёт').fill('BANK-28');
   await dialog.getByLabel('Баланс до начала, ₽').fill('1000');
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
   await dialog.getByLabel('Скриншот начала').setInputFiles({name:'start.png',mimeType:'image/png',buffer:await image('#97551a')});
   await dialog.getByRole('button',{name:'Начать стройку'}).click();
   await deputyPage.getByText('Текущая стройка',{exact:true}).waitFor();
@@ -56,6 +59,8 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   dialog = deputyPage.getByRole('dialog');
   await dialog.getByLabel('Баланс после стройки, ₽').fill('501000');
   await dialog.getByLabel('Скриншот завершения').setInputFiles({name:'end.png',mimeType:'image/png',buffer:await image('#006ab1')});
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
+  await dialog.getByRole('heading',{name:'Проверка отчёта'}).waitFor();
   await dialog.getByRole('button',{name:'Отправить на проверку'}).click();
   await deputyPage.getByText('На проверке',{exact:true}).waitFor();
 

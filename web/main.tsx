@@ -7,7 +7,8 @@ import { ArrowRight, Bell, Building2, CalendarDays, ChevronRight, ClipboardList,
   Send, Settings2, Users, Wallet, X } from 'lucide-react';
 import { ApiError, api, botUrl, initData, labels, telegram, type Dashboard, type Report, type Status } from './api.js';
 import { AnimatePresence, Empty, Logo, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
-import { History, Overview, Payments, ReportDialog, SettingsPage, TakeDialog, Team } from './pages.js';
+import { History, Overview, Payments, ReportDialog, SettingsPage, Team } from './pages.js';
+import { FinishDialog, LaunchScreen, TakeDialog } from './construction.js';
 
 const links = [
   { id:'overview', label:'Обзор', icon:Gauge, main:true },
@@ -23,6 +24,7 @@ function App() {
   const [page,setPage] = useState<Page>('overview');
   const [data,setData] = useState<Dashboard>();
   const [issue,setIssue] = useState('');
+  const [showLaunch,setShowLaunch] = useState(Boolean(initData));
   const [offset,setOffset] = useState(0);
   const [period,setPeriod] = useState(7);
   const [reportPage,setReportPage] = useState(0);
@@ -30,6 +32,7 @@ function App() {
   const [drawer,setDrawer] = useState(false);
   const [report,setReport] = useState<Report>();
   const [taking,setTaking] = useState(false);
+  const openConstruction = useRef(new URLSearchParams(location.search).get('flow') === 'construction');
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter;
@@ -61,6 +64,9 @@ function App() {
   useEffect(() => {
     telegram?.ready(); telegram?.expand();
     telegram?.setHeaderColor?.('#0d1119');telegram?.setBackgroundColor?.('#0d1119');
+    if (!initData) return;
+    const timer = setTimeout(()=>setShowLaunch(false),450);
+    return () => clearTimeout(timer);
   },[]);
   useEffect(() => {
     void refresh();
@@ -69,6 +75,14 @@ function App() {
     document.addEventListener('visibilitychange',update);
     return () => { sequence.current++;clearInterval(timer);document.removeEventListener('visibilitychange',update); };
   },[refresh]);
+
+  useEffect(() => {
+    if (!data || !openConstruction.current) return;
+    openConstruction.current = false;
+    if (data.actor.role !== 'deputy') return;
+    if (data.active) setReport(data.active);
+    else setTaking(true);
+  },[data]);
 
   const owner = data?.actor.role !== 'deputy';
   const navigation = links.filter(link=> owner || !('owner' in link));
@@ -84,6 +98,8 @@ function App() {
     className={'nav-link '+(tab.id===item.id?'selected':'')} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
     <item.icon size={19}/><span>{item.label}</span>{item.id==='reports' && review>0 && <b className="nav-count">{review}</b>}
   </button>)}</>;
+  if (initData && !issue && (showLaunch || !data)) return <LaunchScreen/>;
+
   return <div className="shell">
     {drawer && <button className="scrim" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"/>}
     <aside className={'sidebar '+(drawer?'open':'')}>
@@ -112,7 +128,6 @@ function App() {
           </button> : <a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>}
         </div></section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
         {issue && <Notice>{issue}</Notice>}
-        {initData && !data && !issue && <p className="muted" role="status">Проверяем доступ…</p>}
         <AnimatePresence mode="wait" initial={false}><motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0}} transition={{duration:.18}}>
           {tab.id==='overview' && <><div className="section-lead"><div><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><p>{owner?'Ключевые показатели компании':'Учёт строек и премий'}</p></div><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
             <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} take={()=>setTaking(true)} offset={offset}/></>}
@@ -135,7 +150,9 @@ function App() {
       <item.icon size={20}/><span>{item.id==='team'?'Команда':item.label}</span></button>)}
       <button onClick={()=>setDrawer(!drawer)} aria-expanded={drawer}><Menu size={20}/><span>Меню</span></button>
     </nav>
-    {report && data && <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} offset={offset}/>}
+    {report && data && (data.actor.role==='deputy' && report.status==='active'
+      ? <FinishDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} offset={offset}/>
+      : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} offset={offset}/>)}
     {taking && data && <TakeDialog data={data} close={()=>setTaking(false)} refresh={refresh}/>}
     <AnimatePresence>{toast && <motion.div className="toast" role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}}>{toast}</motion.div>}</AnimatePresence>
   </div>;

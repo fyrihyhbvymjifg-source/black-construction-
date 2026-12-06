@@ -79,15 +79,22 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     await deliverNext(pool,send); await deliverNext(pool,send);
     const album = events[0].payload as FormData;
     assert.equal(events[0].method,'sendMediaGroup'); assert.equal(album.get('message_thread_id'),'13');
-    assert.equal(JSON.parse(String(album.get('media'))).length,2);
+    const media = JSON.parse(String(album.get('media'))) as { media:string }[];
+    assert.equal(media.length,2);
+    assert.ok(media.every(item=>item.media.startsWith('telegram-photo-')));
+    assert.equal(album.get('start'),null);
+    assert.equal(album.get('end'),null);
+    const stored = await pool.query('SELECT bytes,telegram_file_id FROM evidence WHERE report_id=$1', [first]);
+    assert.ok(stored.rows.every(row=>row.bytes===null && row.telegram_file_id));
     await pool.query("UPDATE outbox SET available_at=now() WHERE kind='report'");
     await deliverNext(pool,send);
     assert.equal(events.filter(item=>item.method==='sendMediaGroup').length,1);
     assert.match(JSON.stringify(events.at(-1)?.payload),new RegExp('a:'+first+':1'));
+    assert.match(JSON.stringify(events.at(-1)?.payload),/Nick_Name.*Банковский счёт/);
   });
   await t.test('доработка, защита от устаревшей кнопки и конкурентное одобрение', async () => {
     const endpoint = '/reports/'+first+'/review';
-    const callback = (id:number,data:string) => handleUpdate(pool,send,bot,{update_id:100,callback_query:{id:'query',from:{id},data,message:{chat:{id:-1001234000,type:'supergroup'},message_id:97}}});
+    const callback = (id:number,data:string) => handleUpdate(pool,send,bot,{update_id:100,callback_query:{id:'query',from:{id},data,message:{chat:{id:-1001234000,type:'supergroup'},message_id:97,text:'Отчёт BLACK CONSTRUCTION'}}});
     await callback(deputy,'a:'+first+':1');
     assert.equal((await expect(call('/dashboard',deputy))).reviewCount,1);
     await callback(owner,'v:'+first+':1');
@@ -100,6 +107,8 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'1');
     assert.equal((await expect(call('/dashboard',deputy))).reports[0].ended_at,before);
     assert.equal((await expect(call('/dashboard'))).total.accrued,'450000');
+    assert.ok(events.some(({method,payload})=>method==='editMessageText' &&
+      !(payload instanceof FormData) && String(payload.text).includes('Принят и учтён в прибыли')));
   });
   await t.test('разрешение и фактическая выплата независимы и идемпотентны', async () => {
     await expect(action('/payouts/'+first+'/pay',{}),409);
@@ -177,5 +186,17 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal(current.group_id,String(group));
     assert.equal(current.reports_topic,13);
     assert.equal((await pool.query("SELECT count(*) FROM audit WHERE action='Группа Telegram подключена'")).rows[0].count,'1');
+    await handleUpdate(pool,send,bot,{ update_id:201, message:{
+      from:{id:other}, chat:{id:other,type:'private'}, text:'/report',
+    }});
+    assert.match(JSON.stringify(events.at(-1)?.payload),/flow=construction/);
+  });
+  await t.test('скриншот исторического отчёта доступен владельцу', async () => {
+    const path = '/reports/'+first+'/evidence/start';
+    const original = Buffer.from(await (await call(path)).arrayBuffer());
+    await pool.query("UPDATE evidence SET bytes=$2,telegram_file_id=NULL WHERE report_id=$1 AND stage='start'", [first,original]);
+    const result = await call(path);
+    assert.equal(result.status,200);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()),original);
   });
 });

@@ -50,7 +50,8 @@ export async function enqueue(db: PoolClient, key: string, kind: string, data: o
   await db.query('INSERT INTO outbox(event_key,kind,data) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [key, kind, data]);
 }
 
-type Image = { bytes: Buffer; mime: string };
+export type Image = { bytes: Buffer; mime: string };
+export type StoreScreenshot = (stage: 'start' | 'end', image: Image) => Promise<string>;
 export function imageFrom(bytes: Buffer): Image {
   const png = Buffer.from([137,80,78,71,13,10,26,10]);
   if (bytes.length > 32 && bytes.subarray(0,8).equals(png)) return { bytes, mime: 'image/png' };
@@ -59,19 +60,22 @@ export function imageFrom(bytes: Buffer): Image {
   throw new Problem(400, 'Загрузите скриншот в формате PNG, JPEG или WebP.');
 }
 
-async function evidence(db: PoolClient, id: string, stage: string, image: Image) {
+async function evidence(db: PoolClient, id: string, stage: 'start' | 'end', image: Image, store: StoreScreenshot) {
   const hash = createHash('sha256').update(image.bytes).digest('hex');
   const claimed = await db.query(`INSERT INTO evidence_fingerprints(sha256,report_id,stage) VALUES($1,$2,$3)
     ON CONFLICT(sha256) DO UPDATE SET sha256=excluded.sha256
     WHERE evidence_fingerprints.report_id=excluded.report_id AND evidence_fingerprints.stage=excluded.stage`,
     [hash, id, stage]);
   if (!claimed.rowCount) throw new Problem(409, 'Этот скриншот уже использован.');
-  await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,bytes) VALUES($1,$2,$3,$4,$5)
-    ON CONFLICT(report_id,stage) DO UPDATE SET mime=excluded.mime, sha256=excluded.sha256, bytes=excluded.bytes`,
-    [id, stage, image.mime, hash, image.bytes]);
+  const current = (await db.query('SELECT sha256 FROM evidence WHERE report_id=$1 AND stage=$2', [id,stage])).rows[0];
+  if (current?.sha256 === hash) return;
+  const fileId = await store(stage, image);
+  await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id) VALUES($1,$2,$3,$4,$5)
+    ON CONFLICT(report_id,stage) DO UPDATE SET mime=excluded.mime, sha256=excluded.sha256, bytes=NULL,
+    telegram_file_id=excluded.telegram_file_id`, [id, stage, image.mime, hash, fileId]);
 }
 
-export async function take(db: PoolClient, actor: Actor, data: { requestId: string; kind: Kind; account: string; balanceBefore: number }, image: Image) {
+export async function take(db: PoolClient, actor: Actor, data: { requestId: string; kind: Kind; account: string; balanceBefore: number }, image: Image, store: StoreScreenshot) {
   requireRole(actor, 'deputy');
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 393))', [actor.id]);
   const existing = (await db.query('SELECT id,deputy_id FROM reports WHERE request_id=$1', [data.requestId])).rows[0];
@@ -82,7 +86,8 @@ export async function take(db: PoolClient, actor: Actor, data: { requestId: stri
   const id = randomUUID();
   await db.query(`INSERT INTO reports(id,request_id,deputy_id,kind,status,account,balance_before)
     VALUES($1,$2,$3,$4,'active',$5,$6)`, [id, data.requestId, actor.id, data.kind, data.account, data.balanceBefore]);
-  await evidence(db, id, 'start', image);
+  await evidence(db, id, 'start', image, store);
+  await db.query('UPDATE reports SET started_at=clock_timestamp() WHERE id=$1', [id]);
   await audit(db, actor.id, 'Стройка начата', { report: id, kind: data.kind });
   return id;
 }
@@ -94,7 +99,7 @@ async function lockReport(db: PoolClient, id: string) {
 }
 
 export async function submit(db: PoolClient, actor: Actor, id: string, data: { version: number; balanceAfter: number; comment: string },
-  end: Image | undefined, start: Image | undefined) {
+  end: Image | undefined, start: Image | undefined, store: StoreScreenshot) {
   requireRole(actor, 'deputy');
   const row = await lockReport(db, id);
   if (row.deputy_id !== actor.id) throw new Problem(404, 'Отчёт не найден.');
@@ -103,8 +108,8 @@ export async function submit(db: PoolClient, actor: Actor, id: string, data: { v
     throw new Problem(409, 'Отчёт уже изменился. Обновите страницу.');
   }
   if (row.status === 'active' && !end) throw new Problem(400, 'Добавьте скриншот завершения.');
-  if (row.status === 'revision' && start) await evidence(db, id, 'start', start);
-  if (end) await evidence(db, id, 'end', end);
+  if (row.status === 'revision' && start) await evidence(db, id, 'start', start, store);
+  if (end) await evidence(db, id, 'end', end, store);
   await db.query(`UPDATE reports SET status='submitted', ended_at=coalesce(ended_at,now()),
     submitted_at=now(), balance_after=$2, comment=$3, review_note='', version=version+1 WHERE id=$1`,
     [id, data.balanceAfter, data.comment]);

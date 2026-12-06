@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
+import { telegramScreenshots, type ScreenshotStore } from './bot.js';
 import type { Config } from './config.js';
 import { actorFor, audit, company, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
@@ -35,7 +36,9 @@ async function screenshot(req: Request, name: string, required = false): Promise
   } catch { throw new Problem(400, 'Не удалось прочитать скриншот. Попробуйте другой файл.'); }
 }
 
-export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> | null) {
+export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> | null,
+  screenshots?: ScreenshotStore) {
+  const storage = screenshots ?? (config && telegramScreenshots(config.BOT_TOKEN));
   const app = express();
   const api = express.Router();
   app.disable('x-powered-by');
@@ -75,24 +78,25 @@ export function createApp(pool: Pool | null, config: Pick<Config, 'BOT_TOKEN' | 
     const report = id.parse(req.params.id);
     const stage = z.enum(['start','end']).parse(req.params.stage);
     const actor: Actor = res.locals.actor;
-    const row = (await pool!.query(`SELECT e.bytes,e.mime FROM evidence e JOIN reports r ON r.id=e.report_id
+    const row = (await pool!.query(`SELECT e.bytes,e.mime,e.telegram_file_id FROM evidence e JOIN reports r ON r.id=e.report_id
       WHERE e.report_id=$1 AND e.stage=$2 AND ($3::text IS NULL OR r.deputy_id=$3)`,
       [report, stage, actor.role === 'owner' ? null : actor.id])).rows[0];
     if (!row) throw new Problem(404, 'Скриншот не найден.');
-    res.type(row.mime).send(row.bytes);
+    const bytes = row.telegram_file_id ? await storage!.download(row.telegram_file_id) : row.bytes;
+    res.type(row.mime).send(bytes);
   });
   api.post('/reports', (_req, res, next) => { requireRole(res.locals.actor, 'deputy'); next(); },
     uploads.fields([{ name: 'start', maxCount: 1 }]), async (req, res) => {
       const data = z.object({ requestId: id, kind: z.enum(['high','medium']), account: text(64), balanceBefore: money }).parse(req.body);
       const photo = await screenshot(req, 'start', true);
-      res.json({ id: await change(res.locals.actor, (db, actor) => take(db, actor, data, photo)) });
+      res.json({ id: await change(res.locals.actor, (db, actor) => take(db, actor, data, photo, (stage,image) => storage!.upload(actor.id,stage,image))) });
     });
   api.post('/reports/:id/submit', (_req, res, next) => { requireRole(res.locals.actor, 'deputy'); next(); },
     uploads.fields([{ name: 'start', maxCount: 1 }, { name: 'end', maxCount: 1 }]), async (req, res) => {
       const report = id.parse(req.params.id);
       const data = z.object({ version, balanceAfter: money, comment: optionalText(750) }).parse(req.body);
       const [end, start] = await Promise.all([screenshot(req, 'end'), screenshot(req, 'start')]);
-      await change(res.locals.actor, (db, actor) => submit(db, actor, report, data, end, start));
+      await change(res.locals.actor, (db, actor) => submit(db, actor, report, data, end, start, (stage,image) => storage!.upload(actor.id,stage,image)));
       res.json({ ok: true });
     });
   api.post('/reports/:id/review', async (req, res) => {

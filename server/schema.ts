@@ -58,9 +58,18 @@ CREATE TABLE IF NOT EXISTS evidence (
   stage text NOT NULL CHECK (stage IN ('start','end')),
   mime text NOT NULL CHECK (mime IN ('image/jpeg','image/png','image/webp')),
   sha256 text NOT NULL UNIQUE,
-  bytes bytea NOT NULL,
+  bytes bytea,
+  telegram_file_id text,
   PRIMARY KEY (report_id,stage)
 );
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS telegram_file_id text;
+ALTER TABLE evidence ALTER COLUMN bytes DROP NOT NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='evidence'::regclass AND conname='evidence_storage') THEN
+    ALTER TABLE evidence ADD CONSTRAINT evidence_storage CHECK ((bytes IS NULL) <> (telegram_file_id IS NULL));
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS evidence_fingerprints (
   sha256 text PRIMARY KEY,
   report_id uuid NOT NULL REFERENCES reports,

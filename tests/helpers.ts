@@ -10,6 +10,7 @@ import pg from 'pg';
 import sharp from 'sharp';
 import { createApp } from '../server/app.js';
 import { migrate } from '../server/domain.js';
+import { Problem } from '../server/auth.js';
 
 export const owner = 10101;
 export const deputy = 20202;
@@ -46,7 +47,19 @@ export async function setup() {
     if (db) await db.stop().catch(()=>{});
     throw error;
   }
-  const server = createApp(pool,{BOT_TOKEN:testKey,OWNER_ID:String(owner)}).listen(0,'127.0.0.1');
+  const telegramFiles = new Map<string,Buffer>();
+  const server = createApp(pool,{BOT_TOKEN:testKey,OWNER_ID:String(owner)},{
+    async upload(_chat,_stage,image) {
+      const fileId = 'telegram-photo-'+randomUUID();
+      telegramFiles.set(fileId,image.bytes);
+      return fileId;
+    },
+    async download(fileId) {
+      const bytes = telegramFiles.get(fileId);
+      if (!bytes) throw new Problem(404, 'Скриншот не найден.');
+      return bytes;
+    },
+  }).listen(0,'127.0.0.1');
   await once(server,'listening');
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   async function call(path: string, id = owner, method = 'GET', body?: object, init?: string) {

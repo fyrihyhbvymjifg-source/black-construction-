@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Problem } from './auth.js';
 import type { Config } from './config.js';
-import { audit, company, decisions, enqueue, rates, reportSelect, review, summarySql, transaction, type Kind } from './domain.js';
+import { audit, company, decisions, enqueue, rates, reportSelect, review, summarySql, transaction, type Image, type Kind } from './domain.js';
 
 type Payload = Record<string, unknown> | FormData;
 export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
@@ -10,7 +10,7 @@ type Chat = { id: number; type: string };
 type Update = {
   update_id: number;
   message?: { from?: { id: number }; chat: Chat; text?: string; message_thread_id?: number };
-  callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: Chat; message_id: number } };
+  callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: Chat; message_id: number; text?: string } };
 };
 type Outbox = { id: string; kind: string; data: Record<string, string>; progress: { album?: boolean } | null; attempts: number };
 const format = (n: unknown) => Number(n).toLocaleString('ru-RU') + ' ₽';
@@ -37,6 +37,48 @@ export function telegramApi(token: string): TelegramCall {
   };
 }
 
+export type ScreenshotStore = {
+  upload(chat: string, stage: 'start' | 'end', image: Image): Promise<string>;
+  download(fileId: string): Promise<Buffer>;
+};
+
+export function telegramScreenshots(token: string): ScreenshotStore {
+  const telegram = telegramApi(token);
+  return {
+    async upload(chat, stage, image) {
+      const body = new FormData();
+      body.set('chat_id', chat);
+      body.set('photo', new Blob([new Uint8Array(image.bytes)], { type: image.mime }), 'construction.jpg');
+      body.set('caption', stage === 'start' ? 'Скриншот начала сохранён.' : 'Скриншот завершения сохранён.');
+      body.set('disable_notification', 'true');
+      try {
+        const message = await telegram<{ photo?: { file_id: string }[] }>('sendPhoto', body);
+        const fileId = message.photo?.at(-1)?.file_id;
+        if (!fileId) throw new Error('Empty Telegram photo');
+        return fileId;
+      } catch (error) {
+        if (error instanceof TelegramError && [400,403].includes(error.apiCode)) {
+          throw new Problem(409, 'Не удалось сохранить скриншот. Откройте личный чат с ботом и нажмите «Старт», затем попробуйте ещё раз.');
+        }
+        throw new Problem(503, 'Telegram пока не принял скриншот. Попробуйте ещё раз.');
+      }
+    },
+    async download(fileId) {
+      try {
+        const { file_path: path } = await telegram<{file_path?: string}>('getFile', {file_id:fileId});
+        if (!path || !/^[\w/-]+\.[\w]+$/.test(path) || path.startsWith('/')) throw new Error('Invalid Telegram path');
+        const response = await fetch(`https://api.telegram.org/file/bot${token}/${path}`, {
+          signal:AbortSignal.timeout(15_000), redirect:'error',
+        });
+        if (!response.ok) throw new Error('Telegram download failed');
+        return Buffer.from(await response.arrayBuffer());
+      } catch {
+        throw new Problem(503, 'Скриншот временно недоступен в Telegram.');
+      }
+    },
+  };
+}
+
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
   const button = update.callback_query;
   if (button) {
@@ -58,7 +100,17 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     }
     await send('answerCallbackQuery', { callback_query_id: button.id, text: answer });
     try {
-      await send('editMessageReplyMarkup', { chat_id: button.message.chat.id, message_id: button.message.message_id, reply_markup: { inline_keyboard: [] } });
+      const message = {
+        chat_id: button.message.chat.id,
+        message_id: button.message.message_id,
+        reply_markup: { inline_keyboard: [] },
+      };
+      if (button.message.text) {
+        const status = decision === 'approved' ? 'Принят и учтён в прибыли' : answer;
+        await send('editMessageText', { ...message, text: button.message.text + '\n\nСтатус: ' + status });
+      } else {
+        await send('editMessageReplyMarkup', message);
+      }
     } catch (error) { if (!(error instanceof TelegramError) || error.apiCode !== 400) throw error; }
     return;
   }
@@ -91,6 +143,14 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
         : 'Группа подключена. Отчёты, выплаты и сводки будут приходить сюда. Темы можно выбрать в кабинете.';
     });
     await send('sendMessage', { ...destination, text: message });
+  }
+  if (command === '/report' && msg.chat.type === 'private') {
+    const url = new URL(config.PUBLIC_URL);
+    url.searchParams.set('flow', 'construction');
+    await send('sendMessage', {
+      ...destination, text: 'Откройте форму, чтобы начать стройку или закончить активный отчёт.',
+      reply_markup: { inline_keyboard: [[{ text: 'Открыть форму отчёта', web_app: { url: url.href } }]] },
+    });
   }
   if (command === '/start' && msg.chat.type === 'private') {
     await send('sendMessage', {
@@ -132,20 +192,31 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
         }
         const chat = target(settings.group_id, settings.reports_topic);
         if (!event.progress?.album) {
-          const images = (await db.query("SELECT stage,bytes,mime FROM evidence WHERE report_id=$1 ORDER BY stage DESC", [data.id])).rows;
+          const images = (await db.query("SELECT stage,bytes,mime,telegram_file_id FROM evidence WHERE report_id=$1 ORDER BY stage DESC", [data.id])).rows;
           if (images.length !== 2) throw new Error('incomplete evidence');
           const form = new FormData();
           Object.entries(chat).forEach(([key,value]) => form.set(key, String(value)));
-          form.set('media', JSON.stringify(images.map(image => ({ type: 'photo', media: 'attach://' + image.stage,
+          form.set('media', JSON.stringify(images.map(image => ({ type: 'photo', media: image.telegram_file_id ?? ('attach://' + image.stage),
             caption: `#${short(data.id)} · ${image.stage === 'start' ? 'Начало' : 'Завершение'}` }))));
-          for (const image of images) form.set(image.stage, new Blob([new Uint8Array(image.bytes)], { type: image.mime }), image.stage + '.jpg');
+          for (const image of images) {
+            if (!image.telegram_file_id) form.set(image.stage, new Blob([new Uint8Array(image.bytes)], { type: image.mime }), image.stage + '.jpg');
+          }
           await send('sendMediaGroup', form);
           await db.query("UPDATE outbox SET progress='{\"album\":true}',last_error=NULL WHERE id=$1", [event.id]);
           return true;
         }
         const time = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: settings.timezone });
         const rate = rates[row.kind as Kind];
-        const description = `Отчёт #${short(data.id)} · ${rate.label} стройка\nЗаместитель: ${row.nickname}\n${time.format(row.started_at)} — ${time.format(row.ended_at)}\nИгровой счёт: ${row.account}\nБаланс: ${format(row.balance_before)} → ${format(row.balance_after)}\nПремия: ${format(rate.premium)}${row.comment ? '\nКомментарий: ' + row.comment : ''}`;
+        const description = [
+          `Отчёт #${short(data.id)}`,
+          `1. Nick_Name: ${row.nickname}`,
+          `2. Банковский счёт: ${row.account}`,
+          `3. Стройка: ${rate.label}`,
+          `4. Премия за стройку: ${format(rate.premium)}`,
+          `5. Баланс до и после: ${format(row.balance_before)} → ${format(row.balance_after)}`,
+          `6. Начало и завершение: ${time.format(row.started_at)} — ${time.format(row.ended_at)}`,
+          ...(row.comment ? ['Комментарий: ' + row.comment] : []),
+        ].join('\n');
         await send('sendMessage', { ...chat, text: description, ...(row.status === 'submitted' ? { reply_markup: { inline_keyboard: [[
           { text: 'Принять', callback_data: `a:${data.id}:${data.version}` },
           { text: 'Отклонить', callback_data: `r:${data.id}:${data.version}` },
@@ -192,7 +263,7 @@ export function startBot(pool: Pool, config: Config) {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
             await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'report', description: 'Подать отчёт о стройке' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
             let cursor = Number((await connection.query('SELECT next_update FROM bot_state')).rows[0].next_update);
             while (!stop) {
               await connection.query('SELECT 1');
