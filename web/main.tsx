@@ -1,0 +1,144 @@
+import '@fontsource-variable/manrope';
+import '@fontsource-variable/roboto-condensed';
+import './style.css';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowRight, Bell, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
+  Send, Settings2, Users, Wallet, X } from 'lucide-react';
+import { ApiError, api, botUrl, initData, labels, telegram, type Dashboard, type Report, type Status } from './api.js';
+import { AnimatePresence, Empty, Logo, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
+import { History, Overview, Payments, ReportDialog, SettingsPage, TakeDialog, Team } from './pages.js';
+
+const links = [
+  { id:'overview', label:'Обзор', icon:Gauge, main:true },
+  { id:'reports', label:'Отчёты', icon:ClipboardList, main:true },
+  { id:'team', label:'Заместители', icon:Users, main:true, owner:true },
+  { id:'payments', label:'Выплаты', icon:Wallet, main:true },
+  { id:'history', label:'История действий', icon:Clock3, owner:true },
+  { id:'settings', label:'Настройки', icon:Settings2, owner:true },
+] as const;
+type Page = typeof links[number]['id'];
+
+function App() {
+  const [page,setPage] = useState<Page>('overview');
+  const [data,setData] = useState<Dashboard>();
+  const [issue,setIssue] = useState('');
+  const [offset,setOffset] = useState(0);
+  const [period,setPeriod] = useState(7);
+  const [reportPage,setReportPage] = useState(0);
+  const [filter,setFilter] = useState<Status|'all'>('all');
+  const [drawer,setDrawer] = useState(false);
+  const [report,setReport] = useState<Report>();
+  const [taking,setTaking] = useState(false);
+  const [toast,setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter;
+  const sequence = useRef(0);
+
+  const notify = useCallback((message:string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(()=>setToast(''),3600);
+  },[]);
+  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); },[]);
+  const refresh = useCallback(async (message?:string) => {
+    if (!initData) return;
+    const run = ++sequence.current;
+    try {
+      const current = await api<Dashboard>(query);
+      if (run !== sequence.current) return;
+      setOffset(new Date(current.serverTime).getTime()-Date.now());
+      setData(current);setIssue('');
+      if (message) notify(message);
+    } catch (error) {
+      if (run !== sequence.current) return;
+      if (error instanceof ApiError && [401,403].includes(error.status)) {
+        setData(undefined);setReport(undefined);setTaking(false);
+      }
+      setIssue(error instanceof Error ? error.message : 'Не удалось соединиться с сервером.');
+    }
+  },[query,notify]);
+  useEffect(() => {
+    telegram?.ready(); telegram?.expand();
+    telegram?.setHeaderColor?.('#0d1119');telegram?.setBackgroundColor?.('#0d1119');
+  },[]);
+  useEffect(() => {
+    void refresh();
+    const update = () => { if (document.visibilityState==='visible') void refresh(); };
+    const timer = setInterval(update,30_000);
+    document.addEventListener('visibilitychange',update);
+    return () => { sequence.current++;clearInterval(timer);document.removeEventListener('visibilitychange',update); };
+  },[refresh]);
+
+  const owner = data?.actor.role !== 'deputy';
+  const navigation = links.filter(link=> owner || !('owner' in link));
+  const tab = navigation.find(item=>item.id===page) ?? links[0];
+  const title = data?.company.name ?? 'BLACK CONSTRUCTION';
+  const review = data?.reviewCount ?? 0;
+  const timezone = data?.company.timezone ?? 'Europe/Moscow';
+  function go(next:Page, initial:Status|'all'='all') {
+    setReportPage(0);setFilter(initial);setPage(next);setDrawer(false);
+    window.scrollTo({top:0});
+  }
+  const Submenu = ({ main }: { main:boolean }) => <>{navigation.filter(item=> ('main' in item && item.main)===main).map(item=><button
+    className={'nav-link '+(tab.id===item.id?'selected':'')} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
+    <item.icon size={19}/><span>{item.label}</span>{item.id==='reports' && review>0 && <b className="nav-count">{review}</b>}
+  </button>)}</>;
+  return <div className="shell">
+    {drawer && <button className="scrim" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"/>}
+    <aside className={'sidebar '+(drawer?'open':'')}>
+      <div className="sidebar-brand"><Logo/><button className="icon-btn close-drawer" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"><X size={21}/></button></div>
+      <nav aria-label="Главное меню"><div className="nav-group"><p>УПРАВЛЕНИЕ</p><Submenu main/></div>
+      {owner && <div className="nav-group"><p>КОМПАНИЯ</p><Submenu main={false}/></div>}</nav>
+      <div className="sidebar-bottom">
+        <a className="side-telegram" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/><span>Telegram-бот</span><ArrowRight size={14}/></a>
+        <div className="identity"><span className="avatar">{data?.actor.name?.slice(0,2).toUpperCase() || <LockKeyhole size={17}/>}</span>
+          <div><strong>{data?.actor.name || 'Вход через Telegram'}</strong><small>{data ? owner?'Владелец':'Заместитель' : 'Кабинет компании'}</small></div></div>
+      </div>
+    </aside>
+    <div className="main-shell">
+      <header className="top"><div className="breadcrumbs"><button className="icon-btn mobile-brand" onClick={()=>setDrawer(true)} aria-label="Открыть меню"><Menu size={23}/></button>
+        <span className="breadcrumb-root">Рабочее пространство</span><ChevronRight size={14} className="breadcrumb-root"/><strong>{tab.label}</strong></div>
+        <div className="top-tools"><span className="calendar"><CalendarDays size={16}/>{new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:timezone}).format(new Date())}</span>
+          <button className="icon-btn bell" aria-label="Отчёты на проверке" onClick={()=>go('reports','submitted')}><Bell size={19}/>{review>0&&<i/>}</button></div>
+      </header>
+      <main className="content">
+        {tab.id==='overview' ? <section className="hero"><div className="hero-inner">
+          <div className="hero-kicker"><span/> BLACK RUSSIA <b> / </b> СТРОИТЕЛЬНАЯ КОМПАНИЯ</div>
+          <h1>{title}</h1>
+          <p>{data ? owner?'Финансы, команда и стройки компании':'Стройки, отчёты и личные выплаты' : 'Управление строительной компанией в Telegram'}</p>
+          {data ? <button className="primary hero-action" onClick={()=>owner?go('reports','submitted'):data.active?setReport(data.active):setTaking(true)}>
+            {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':data.active?'Открыть стройку':'Взять стройку'} <ArrowRight size={16}/>
+          </button> : <a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>}
+        </div></section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
+        {issue && <Notice>{issue}</Notice>}
+        {initData && !data && !issue && <p className="muted" role="status">Проверяем доступ…</p>}
+        <AnimatePresence mode="wait" initial={false}><motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0}} transition={{duration:.18}}>
+          {tab.id==='overview' && <><div className="section-lead"><div><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><p>{owner?'Ключевые показатели компании':'Учёт строек и премий'}</p></div><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
+            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} take={()=>setTaking(true)} offset={offset}/></>}
+          {tab.id!=='overview' && !data && <Panel title="Кабинет компании"><Empty icon={LockKeyhole} title="Требуется вход через Telegram" note="Откройте Mini App кнопкой в боте."/>
+            <a className="primary inline-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram</a></Panel>}
+          {data && tab.id==='reports' && <Panel title="Журнал отчётов" subtitle={owner?'Проверка и история строительных работ':'Отчёты и текущие стройки'} action={!owner && !data.active ? <button className="primary" onClick={()=>setTaking(true)}>Взять стройку</button> : undefined}>
+            <div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setReportPage(0);}}><option value="all">Все статусы</option>
+              {Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label></div>
+            <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
+            <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
+          </Panel>}
+          {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
+          {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify}/>}
+          {data && owner && tab.id==='history' && <History timezone={timezone}/>}
+          {data && owner && tab.id==='settings' && <SettingsPage refresh={refresh}/>}
+        </motion.div></AnimatePresence>
+      </main>
+    </div>
+    <nav className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=> 'main' in item && item.main).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
+      <item.icon size={20}/><span>{item.id==='team'?'Команда':item.label}</span></button>)}
+      <button onClick={()=>setDrawer(!drawer)} aria-expanded={drawer}><Menu size={20}/><span>Меню</span></button>
+    </nav>
+    {report && data && <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} offset={offset}/>}
+    {taking && data && <TakeDialog data={data} close={()=>setTaking(false)} refresh={refresh}/>}
+    <AnimatePresence>{toast && <motion.div className="toast" role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}}>{toast}</motion.div>}</AnimatePresence>
+  </div>;
+}
+
+createRoot(document.getElementById('root')!).render(<App/>);

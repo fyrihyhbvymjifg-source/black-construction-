@@ -1,0 +1,158 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { deliverNext, handleUpdate, scheduleStats, TelegramError, type TelegramCall } from '../server/bot.js';
+import { form, owner,deputy,other,setup,signed } from './helpers.js';
+
+test('PostgreSQL: доступ, стройки, премии, Telegram и аудит', async t => {
+  const { call,pool,close } = await setup();
+  t.after(close);
+  type ResponsePromise = ReturnType<typeof call>;
+  async function expect(promise: ResponsePromise,status=200) {
+    const res = await promise;
+    const body = await res.json();
+    assert.equal(res.status,status,JSON.stringify(body));
+    return body;
+  }
+  const action = (path:string,body:object,actor=owner) => call(path,actor,'POST',body);
+  const events: { method:string; payload: FormData | Record<string,unknown> }[] = [];
+  let failReview = true;
+  const send: TelegramCall = async (method,payload) => {
+    events.push({method,payload});
+    if (method==='sendMessage' && !(payload instanceof FormData) && payload.reply_markup && String(payload.text).startsWith('Отчёт') && failReview) {
+      failReview = false;
+      throw new TelegramError(429,1);
+    }
+    return undefined as never;
+  };
+  const bot = {OWNER_ID:String(owner),PUBLIC_URL:'https://example.com/'};
+  const requestId = randomUUID();
+  let first = '';
+  let second = '';
+  let third = '';
+
+  await t.test('отклоняет отсутствие подписи, подмену, просрочку и неизвестный ID', async () => {
+    await expect(call('/dashboard',owner,'GET',undefined,''),401);
+    await expect(call('/dashboard',owner,'GET',undefined,signed(owner).replace(String(owner),String(deputy))),401);
+    await expect(call('/dashboard',owner,'GET',undefined,signed(owner, Math.floor(Date.now()/1000)-3601)),401);
+    await expect(call('/dashboard',owner,'GET',undefined,signed(owner)+'&auth_date=1'),401);
+    await expect(call('/dashboard',deputy),403);
+    assert.equal((await expect(call('/dashboard'))).actor.role,'owner');
+  });
+  await t.test('владелец назначает заместителей и права проверяются сервером', async () => {
+    await expect(action('/owner/team',{telegramId:String(deputy),nickname:'Foreman_One',weeklyNorm:5}));
+    await expect(action('/owner/team',{telegramId:String(other),nickname:'Foreman_Two',weeklyNorm:3}));
+    await expect(action('/owner/team',{telegramId:String(owner),nickname:'Boss',weeklyNorm:3}),400);
+    await expect(call('/owner/settings',deputy),403);
+    const settings = {name:'BLACK CONSTRUCTION',timezone:'Europe/Moscow',groupId:'-1001234000',reportsTopic:13,paymentsTopic:14,statsTopic:15,statsHour:0};
+    await expect(call('/owner/settings',owner,'PUT',{...settings,timezone:'Missing/Zone'}),400);
+    await expect(call('/owner/settings',owner,'PUT',settings));
+    assert.equal((await expect(call('/dashboard',deputy))).actor.name,'Foreman_One');
+  });
+  await t.test('принимает только валидный старт: обязательное фото и идемпотентный запрос', async () => {
+    const fields = {kind:'high',account:'BANK-001',balanceBefore:'100000',requestId};
+    await expect(action('/reports',await form(fields),deputy),400);
+    const bad = await form(fields);
+    bad.append('start',new Blob(['not a screenshot'],{type:'image/png'}),'wrong.png');
+    await expect(action('/reports',bad,deputy),400);
+    const [a,b] = await Promise.all([expect(action('/reports',await form(fields,{start:'#ef6c00'}),deputy)),expect(action('/reports',await form(fields,{start:'#ef6c00'}),deputy))]);
+    assert.equal(a.id,b.id); first=a.id;
+    await expect(action('/reports',await form({...fields,requestId:randomUUID()},{start:'#d82212'}),deputy),409);
+    await expect(action('/reports',await form({...fields,requestId:randomUUID()},{start:'#ef6c00'}),other),409);
+    assert.equal((await expect(call('/dashboard',deputy))).active.id,first);
+    assert.equal((await call('/reports/'+first+'/evidence/start',deputy)).headers.get('content-type'),'image/jpeg');
+    await expect(call('/reports/'+first+'/evidence/start',other),404);
+    await expect(action('/reports/'+first+'/submit',await form({balanceAfter:'5',version:'0'},{end:'#102938'}),other),404);
+  });
+  await t.test('подача требует два разных скриншота и не начисляет премию', async () => {
+    const path = '/reports/'+first+'/submit';
+    const fields = {balanceAfter:'1100000',version:'0',comment:'Сдача объекта'};
+    await expect(action(path,await form(fields),deputy),400);
+    await expect(action(path,await form(fields,{end:'#ef6c00'}),deputy),409);
+    await expect(action(path,await form(fields,{end:'#12d825'}),deputy));
+    await expect(action(path,await form(fields,{end:'#12d825'}),deputy));
+    const data = await expect(call('/dashboard',deputy));
+    assert.equal(data.total.accrued,'0'); assert.equal(data.reports[0].status,'submitted'); assert.ok(data.reports[0].ended_at);
+    assert.equal((await pool.query("SELECT count(*) FROM outbox WHERE kind='report'")).rows[0].count,'1');
+  });
+  await t.test('Telegram получает альбом и кнопки в нужной теме, повтор попытки не загружает альбом', async () => {
+    await deliverNext(pool,send); await deliverNext(pool,send);
+    const album = events[0].payload as FormData;
+    assert.equal(events[0].method,'sendMediaGroup'); assert.equal(album.get('message_thread_id'),'13');
+    assert.equal(JSON.parse(String(album.get('media'))).length,2);
+    await pool.query("UPDATE outbox SET available_at=now() WHERE kind='report'");
+    await deliverNext(pool,send);
+    assert.equal(events.filter(item=>item.method==='sendMediaGroup').length,1);
+    assert.match(JSON.stringify(events.at(-1)?.payload),new RegExp('a:'+first+':1'));
+  });
+  await t.test('доработка, защита от устаревшей кнопки и конкурентное одобрение', async () => {
+    const endpoint = '/reports/'+first+'/review';
+    const callback = (id:number,data:string) => handleUpdate(pool,send,bot,{update_id:100,callback_query:{id:'query',from:{id},data,message:{chat:{id:-1001234000,type:'supergroup'},message_id:97}}});
+    await callback(deputy,'a:'+first+':1');
+    assert.equal((await expect(call('/dashboard',deputy))).reviewCount,1);
+    await callback(owner,'v:'+first+':1');
+    assert.equal((await expect(call('/dashboard',deputy))).reports[0].status,'revision');
+    const before = (await expect(call('/dashboard',deputy))).reports[0].ended_at;
+    await expect(action('/reports/'+first+'/submit',await form({version:'1',balanceAfter:'1100000'},{end:'#12d927'}),deputy));
+    await expect(action(endpoint,{version:1,decision:'approved'}),409);
+    await expect(action(endpoint,{version:2,decision:'approved'},deputy),403);
+    await Promise.all([expect(action(endpoint,{version:2,decision:'approved'})),callback(owner,'a:'+first+':2')]);
+    assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'1');
+    assert.equal((await expect(call('/dashboard',deputy))).reports[0].ended_at,before);
+    assert.equal((await expect(call('/dashboard'))).total.accrued,'450000');
+  });
+  await t.test('разрешение и фактическая выплата независимы и идемпотентны', async () => {
+    await expect(action('/payouts/'+first+'/pay',{}),409);
+    await expect(action('/payouts/'+first+'/authorize',{}));
+    assert.equal((await expect(call('/dashboard'))).total.paid,'0');
+    await Promise.all([expect(action('/payouts/'+first+'/pay',{})),expect(action('/payouts/'+first+'/pay',{}))]);
+    assert.equal((await expect(call('/dashboard',deputy))).total.paid,'450000');
+    for (let i=0;i<20 && await deliverNext(pool,send);i++) {}
+    const payoutMessages = events.filter(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===14);
+    assert.equal(payoutMessages.length,2);
+  });
+  await t.test('средняя стройка, отклонение и корректная экономика', async () => {
+    await expect(action('/reports',await form({kind:'medium',account:'BANK-002',balanceBefore:'5',requestId:randomUUID()},{start:'#12d825'}),deputy),409);
+    async function medium(start:string,end:string) {
+      const row = await expect(action('/reports',await form({kind:'medium',account:'BANK-002',balanceBefore:'5',requestId:randomUUID()},{start}),deputy));
+      await expect(action('/reports/'+row.id+'/submit',await form({version:'0',balanceAfter:'500005'},{end}),deputy));
+      return row.id;
+    }
+    second=await medium('#2581da','#ee00ff'); third=await medium('#aa075d','#eaef35');
+    await expect(action('/reports/'+second+'/review',{version:1,decision:'approved'}));
+    await expect(action('/reports/'+third+'/review',{version:1,decision:'rejected',note:'Проверка отклонения'}));
+    const data = await expect(call('/dashboard?filter=approved'));
+    assert.deepEqual(data.total,{total:2,high:1,medium:1,revenue:'1500000',accrued:'700000',paid:'450000'});
+    assert.equal(Number(data.total.revenue)-Number(data.total.accrued),800000);
+    assert.equal(Number(data.total.revenue)-Number(data.total.paid),1050000);
+    assert.equal(data.reports.length,2);
+    assert.equal(data.points.length,7);
+    assert.equal(data.points.at(-1).value,'1500000');
+  });
+  await t.test('нормы, рейтинг, предупреждения, отпуска, блокировка и аудит', async () => {
+    const path = '/owner/team/'+deputy;
+    await expect(action(path+'/warning',{reason:'Проверка предупреждения'}));
+    await expect(action(path+'/leave',{start:'2026-03-03',end:'2026-03-02'}),400);
+    await expect(action(path+'/leave',{start:'2026-03-02',end:'2026-03-03'}));
+    const team = await expect(call('/owner/team'));
+    assert.equal(team[0].telegram_id,String(deputy));
+    assert.equal(team[0].week,2);
+    assert.equal(team[0].leaves.length,1);
+    const profile = (await expect(call('/dashboard',deputy))).profile;
+    await expect(call(path+'/warnings/'+profile.warnings[0].id,owner,'DELETE'));
+    await expect(call(path,owner,'PATCH',{nickname:'Foreman_One',weeklyNorm:7,blocked:true}));
+    await expect(call('/dashboard',deputy),403);
+    await expect(call('/reports/'+first+'/evidence/start',deputy),403);
+    const audit = await expect(call('/owner/audit'));
+    assert.equal(audit.rows[0].action,'Данные заместителя обновлены');
+  });
+  await t.test('ежедневная и еженедельная сводки ставятся в очередь один раз', async () => {
+    const monday = new Date('2026-12-07T08:30:00Z');
+    await scheduleStats(pool,monday);await scheduleStats(pool,monday);
+    const result = await pool.query("SELECT data->>'days' AS days FROM outbox WHERE kind='stats' ORDER BY id");
+    assert.deepEqual(result.rows.map(row=>row.days),['1','7']);
+    for (let i=0;i<20 && await deliverNext(pool,send);i++) {}
+    assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Ежедневная')));
+    assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Еженедельная')));
+  });
+});

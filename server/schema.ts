@@ -1,0 +1,103 @@
+export const schema = `
+CREATE TABLE IF NOT EXISTS company (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  name text NOT NULL DEFAULT 'BLACK CONSTRUCTION',
+  timezone text NOT NULL DEFAULT 'Europe/Moscow',
+  group_id text,
+  reports_topic integer,
+  payments_topic integer,
+  stats_topic integer,
+  stats_hour integer NOT NULL DEFAULT 9 CHECK (stats_hour BETWEEN 0 AND 23)
+);
+INSERT INTO company DEFAULT VALUES ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS deputies (
+  telegram_id text PRIMARY KEY,
+  nickname text NOT NULL,
+  blocked boolean NOT NULL DEFAULT false,
+  weekly_norm integer NOT NULL DEFAULT 5 CHECK (weekly_norm >= 0),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS deputy_nickname ON deputies(lower(nickname));
+CREATE TABLE IF NOT EXISTS warnings (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  deputy_id text NOT NULL REFERENCES deputies,
+  reason text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS leaves (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  deputy_id text NOT NULL REFERENCES deputies,
+  starts_on date NOT NULL,
+  ends_on date NOT NULL,
+  note text NOT NULL,
+  CHECK (ends_on >= starts_on)
+);
+CREATE TABLE IF NOT EXISTS reports (
+  id uuid PRIMARY KEY,
+  request_id uuid NOT NULL UNIQUE,
+  deputy_id text NOT NULL REFERENCES deputies,
+  kind text NOT NULL CHECK (kind IN ('high', 'medium')),
+  status text NOT NULL CHECK (status IN ('active', 'submitted', 'revision', 'rejected', 'approved')),
+  started_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz,
+  submitted_at timestamptz,
+  approved_at timestamptz,
+  account text NOT NULL,
+  balance_before bigint NOT NULL CHECK (balance_before >= 0),
+  balance_after bigint CHECK (balance_after >= 0),
+  comment text NOT NULL DEFAULT '',
+  review_note text NOT NULL DEFAULT '',
+  version integer NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_report_per_deputy
+  ON reports(deputy_id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS reports_deputy_start ON reports(deputy_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS reports_approval ON reports(approved_at) WHERE status = 'approved';
+CREATE TABLE IF NOT EXISTS evidence (
+  report_id uuid NOT NULL REFERENCES reports,
+  stage text NOT NULL CHECK (stage IN ('start','end')),
+  mime text NOT NULL CHECK (mime IN ('image/jpeg','image/png','image/webp')),
+  sha256 text NOT NULL UNIQUE,
+  bytes bytea NOT NULL,
+  PRIMARY KEY (report_id,stage)
+);
+CREATE TABLE IF NOT EXISTS evidence_fingerprints (
+  sha256 text PRIMARY KEY,
+  report_id uuid NOT NULL REFERENCES reports,
+  stage text NOT NULL CHECK (stage IN ('start','end'))
+);
+INSERT INTO evidence_fingerprints(sha256,report_id,stage)
+  SELECT sha256,report_id,stage FROM evidence ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS payouts (
+  report_id uuid PRIMARY KEY REFERENCES reports,
+  deputy_id text NOT NULL REFERENCES deputies,
+  amount bigint NOT NULL CHECK (amount > 0),
+  accrued_at timestamptz NOT NULL DEFAULT now(),
+  authorized_at timestamptz,
+  paid_at timestamptz,
+  CHECK (paid_at IS NULL OR authorized_at IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS audit (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  actor text NOT NULL,
+  action text NOT NULL,
+  detail jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS outbox (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  event_key text NOT NULL UNIQUE,
+  kind text NOT NULL,
+  data jsonb NOT NULL,
+  progress jsonb,
+  attempts integer NOT NULL DEFAULT 0,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  delivered_at timestamptz,
+  last_error text
+);
+CREATE TABLE IF NOT EXISTS bot_state (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  next_update bigint NOT NULL DEFAULT 0
+);
+INSERT INTO bot_state DEFAULT VALUES ON CONFLICT DO NOTHING;
+`;

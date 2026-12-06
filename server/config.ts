@@ -1,0 +1,17 @@
+import { z } from 'zod';
+
+const config = z.object({
+  BOT_TOKEN: z.string().regex(/^\d+:[\w-]+$/),
+  OWNER_ID: z.string().regex(/^[1-9]\d{0,15}$/),
+  DATABASE_URL: z.string().min(1),
+  PUBLIC_URL: z.url({ protocol: /^https$/ }),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+});
+export type Config = z.infer<typeof config>;
+export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  const result = config.safeParse(env);
+  if (!result.success) {
+    throw new Error('Проверьте переменные: ' + result.error.issues.map(issue => issue.path.join('.')).join(', '));
+  }
+  return result.data;
+}
