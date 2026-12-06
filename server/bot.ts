@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Problem } from './auth.js';
 import type { Config } from './config.js';
-import { company, decisions, enqueue, rates, reportSelect, review, summarySql, transaction, type Kind } from './domain.js';
+import { audit, company, decisions, enqueue, rates, reportSelect, review, summarySql, transaction, type Kind } from './domain.js';
 
 type Payload = Record<string, unknown> | FormData;
 export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
@@ -69,6 +69,28 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   if (command === '/id' && (msg.chat.type === 'private' || String(msg.from.id) === config.OWNER_ID)) {
     await send('sendMessage', { ...destination, text: msg.chat.type === 'private' ? `Ваш Telegram ID: ${msg.from.id}` :
       `ID группы: ${msg.chat.id}\nID темы: ${msg.message_thread_id ?? 'общая / без темы'}` });
+  }
+  if (command === '/setup' && String(msg.from.id) === config.OWNER_ID &&
+      (msg.chat.type === 'group' || msg.chat.type === 'supergroup')) {
+    const groupId = String(msg.chat.id);
+    const reportsTopic = msg.message_thread_id ?? null;
+    const message = await transaction(pool, async db => {
+      const connected = await db.query(
+        'UPDATE company SET group_id=$1,reports_topic=$2 WHERE group_id IS NULL RETURNING group_id',
+        [groupId, reportsTopic],
+      );
+      if (!connected.rowCount) {
+        const settings = await company(db);
+        return settings.group_id === groupId
+          ? 'Эта группа уже подключена. Темы отчётов, выплат и сводок можно изменить в настройках кабинета.'
+          : 'У компании уже подключена другая группа. Измените группу в настройках кабинета.';
+      }
+      await audit(db, config.OWNER_ID, 'Группа Telegram подключена', { groupId, reportsTopic });
+      return reportsTopic
+        ? 'Группа подключена. Отчёты будут поступать в эту тему. Темы выплат и сводок можно выбрать в кабинете.'
+        : 'Группа подключена. Отчёты, выплаты и сводки будут приходить сюда. Темы можно выбрать в кабинете.';
+    });
+    await send('sendMessage', { ...destination, text: message });
   }
   if (command === '/start' && msg.chat.type === 'private') {
     await send('sendMessage', {
@@ -170,7 +192,7 @@ export function startBot(pool: Pool, config: Config) {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
             await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'id', description: 'Узнать Telegram ID' }] });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
             let cursor = Number((await connection.query('SELECT next_update FROM bot_state')).rows[0].next_update);
             while (!stop) {
               await connection.query('SELECT 1');

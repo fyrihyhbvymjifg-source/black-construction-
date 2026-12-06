@@ -45,24 +45,25 @@ export function Chart({ data, days, setDays }: { data?: Dashboard; days: number;
   const [selected, setSelected] = useState<number | null>(null);
   const personal = data?.actor.role === 'deputy';
   const points = data?.points.map(p => ({ day: p.day, value: Number(personal ? p.premium : p.value) })) ?? [];
+  const hasActivity = points.some(point => point.value > 0);
   const high = Math.max(1000, ...points.map(p => p.value));
   const order = 10 ** Math.floor(Math.log10(high));
   const ceiling = Math.ceil(high / order) * order;
   const x = (n: number) => 12 + n / Math.max(1,points.length - 1) * 576;
   const y = (n: number) => 137 - 122 * n / ceiling;
-  const line = points.map((point,i) => (i === 0 ? 'M' : 'L') + x(i) + ' ' + y(point.value)).join(' ');
-  const hoverIndex = selected === null ? -1 : Math.min(points.length - 1,selected);
+  const line = hasActivity ? points.map((point,i) => (i === 0 ? 'M' : 'L') + x(i) + ' ' + y(point.value)).join(' ') : '';
+  const hoverIndex = !hasActivity || selected === null ? -1 : Math.min(points.length - 1,selected);
   const hover = points[hoverIndex];
   const reduced = useReducedMotion();
   const axis = new Intl.NumberFormat('ru-RU',{ notation: 'compact', maximumFractionDigits: 1 });
   return <Panel title={personal ? 'Динамика премий' : 'Динамика оборота'} subtitle={personal ? 'Начисления по одобренным отчётам' : 'Доход по одобренным отчётам'} className="chart-card"
     action={<div className="segments" aria-label="Период графика">{[7,30,90].map(n => <button type="button" className={n===days?'current':''} aria-pressed={n===days} key={n} onClick={() => {setSelected(null);setDays(n);}}>{n} дн.</button>)}</div>}>
     <div className="plot">
-      <div className="plot-labels" aria-hidden="true">{[1,.75,.5,.25,0].map(t => <span key={t}>{data ? axis.format(ceiling*t) : t === 0 ? '0' : '—'}</span>)}</div>
+      <div className="plot-labels" aria-hidden="true">{[1,.75,.5,.25,0].map(t => <span key={t}>{hasActivity ? axis.format(ceiling*t) : t === 0 ? '0' : ''}</span>)}</div>
       <div className="plot-main" onMouseLeave={() => setSelected(null)}>
         <svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="График по дням"
           onPointerMove={event => {
-            if (!points.length) return;
+            if (!hasActivity) return;
             const rect = event.currentTarget.getBoundingClientRect();
             const ratio = (event.clientX - rect.left) / rect.width;
             setSelected(Math.max(0, Math.min(points.length-1, Math.round((ratio*600-12)/576*(points.length-1)))));
@@ -73,10 +74,10 @@ export function Chart({ data, days, setDays }: { data?: Dashboard; days: number;
             <motion.path key={days + line} d={line} className="chart-line" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength:1 }} transition={{ duration:.65 }}/></>}
           {hover && <><line x1={x(hoverIndex)} x2={x(hoverIndex)} y1="15" y2="137" className="chart-hover"/><circle cx={x(hoverIndex)} cy={y(hover.value)} r="5" fill="#f3b84a"/></>}
         </svg>
-        {!data && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>Данные доступны после входа</span></div>}
+        {!hasActivity && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>{data ? 'За этот период ещё нет одобренных отчётов' : 'Данные доступны после входа'}</span></div>}
         {hover && <output className="plot-tooltip" style={{ left: Math.max(13,Math.min(87, x(hoverIndex)/6)) + '%' }}>{new Date(hover.day+'T00:00:00Z').toLocaleDateString('ru-RU', {day:'2-digit',month:'short',timeZone:'UTC'})} · {rub(hover.value)}</output>}
         <div className="plot-dates" aria-hidden="true">{(points.length ? points.filter((_,i) => i % Math.ceil((points.length-1)/6) === 0 || i === points.length-1).map(p=>p.day) : ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).map(day => <span key={day}>{data ? new Date(day+'T00:00:00Z').toLocaleDateString('ru-RU',{day:'numeric', month:'short',timeZone:'UTC'}) : day}</span>)}</div>
-        {!!points.length && <label className="visually-hidden">Выбрать день графика<input type="range" min="0" max={points.length-1} value={hoverIndex < 0 ? 0 : hoverIndex} onChange={event => setSelected(Number(event.target.value))}/></label>}
+        {hasActivity && <label className="visually-hidden">Выбрать день графика<input type="range" min="0" max={points.length-1} value={hoverIndex < 0 ? 0 : hoverIndex} onChange={event => setSelected(Number(event.target.value))}/></label>}
       </div>
     </div>
   </Panel>;

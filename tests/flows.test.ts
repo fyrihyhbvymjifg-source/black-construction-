@@ -155,4 +155,27 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Ежедневная')));
     assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Еженедельная')));
   });
+  await t.test('владелец подключает группу командой и сохраняет настроенные темы', async () => {
+    await pool.query('UPDATE company SET group_id=NULL,reports_topic=NULL,payments_topic=NULL,stats_topic=NULL');
+    const group = -1001234000;
+    const message = (from: number, chat = group, topic = 13) => handleUpdate(pool,send,bot,{
+      update_id: 200, message: { from: { id: from }, chat: { id: chat, type: 'supergroup' },
+        text: '/setup@BlackConstructionManagerBot', message_thread_id: topic },
+    });
+    await message(deputy);
+    assert.equal((await expect(call('/owner/settings'))).group_id,null);
+    await message(owner);
+    const settings = await expect(call('/owner/settings'));
+    assert.equal(settings.group_id,String(group));
+    assert.equal(settings.reports_topic,13);
+    const response = events.at(-1)?.payload;
+    assert.ok(response && !(response instanceof FormData));
+    assert.match(String(response.text),/^Группа подключена/);
+    await message(owner,group,77);
+    await message(owner,-1001234001);
+    const current = await expect(call('/owner/settings'));
+    assert.equal(current.group_id,String(group));
+    assert.equal(current.reports_topic,13);
+    assert.equal((await pool.query("SELECT count(*) FROM audit WHERE action='Группа Telegram подключена'")).rows[0].count,'1');
+  });
 });
