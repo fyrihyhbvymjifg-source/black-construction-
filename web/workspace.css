@@ -91,7 +91,6 @@
   width: 14px; height: 14px; border: 2px solid #465269; border-top-color: var(--accent); border-radius: 50%;
   animation: loading-spin .8s linear infinite;
 }
-.workspace-loading { min-height: 100dvh; display: grid; place-content: center; justify-items: center; }
 .dashboard-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 12px; }
 .dashboard-error .notice { margin: 0; }
 .plot-main:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }

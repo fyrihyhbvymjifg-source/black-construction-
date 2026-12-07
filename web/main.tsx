@@ -1,7 +1,7 @@
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/roboto-condensed';
 import './style.css';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
 import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
@@ -9,6 +9,7 @@ import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, Building2, CalendarDays
 import { ApiError, api, botUrl, haptic, initData, labels, rub, telegram, type Dashboard, type Report, type Status } from './api.js';
 import { AnimatePresence, Empty, Logo, Modal, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
 import { Overview } from './overview.js';
+import { ScenicHero } from './scenic-hero.js';
 import './operations.css';
 import './contest.css';
 import './upgrade.css';
@@ -34,6 +35,11 @@ const TransferLookup = lazy(() => import('./workbench.js').then(module => ({defa
 
 function Loading() {
   return <div className="page-loading" role="status"><span aria-hidden="true"/>Загружаем…</div>;
+}
+
+function StartupReady() {
+  useLayoutEffect(()=>{document.getElementById('startup')?.remove();},[]);
+  return null;
 }
 
 const links = [
@@ -263,9 +269,10 @@ function App() {
       <item.icon size={19}/><span>{item.label}</span>{item.id==='reports' && review>0 && <b className="nav-count">{review}</b>}
     </button>);
   }
-  if (initData && !issue && !data) return <main className="workspace-loading"><Logo/><Loading/></main>;
+  if (initData && !issue && !data) return null;
 
   return <div className="shell">
+    <StartupReady/>
     {drawerOpen && <div className="scrim" onClick={()=>setDrawer(false)} aria-hidden="true"/>}
     <aside ref={menuPane} id="workspace-menu" className={'sidebar '+(drawerOpen?'open':'')} inert={compact&&!drawerOpen}
       role={drawerOpen?'dialog':undefined} aria-modal={drawerOpen||undefined} aria-label={drawerOpen?'Меню кабинета':undefined}>
@@ -289,7 +296,7 @@ function App() {
           <button className="icon-btn bell" aria-label="Отчёты на проверке" onClick={()=>go('reports','submitted')}><Bell size={19}/>{review>0&&<i/>}</button></div>
       </header>
       <main className="content">
-        {tab.id==='overview' ? <section className={data?"hero workspace-hero":"hero"}><div className="hero-inner">
+        {tab.id==='overview' ? <ScenicHero workspace={Boolean(data)}><div className="hero-inner">
           <div className="hero-account"><span aria-hidden="true"/>{data ? (owner ? 'Кабинет владельца' : 'Кабинет заместителя') : 'BLACK RUSSIA · TELEGRAM MINI APP'}</div>
           <h1>{title==='BLACK CONSTRUCTION' ? <>BLACK <em>CONSTRUCTION</em></> : title}</h1>
           <p>{data ? 'Строительная компания Kristvave' : 'Отчёты, выплаты и аналитика строительной компании в одном Telegram-кабинете.'}</p>
@@ -303,7 +310,7 @@ function App() {
         </div>{data&&<div className="hero-summary">
           <button onClick={()=>go('reports','submitted')}><ClipboardList size={18}/><span><small>На проверке</small><strong>{review}</strong></span><ChevronRight size={16}/></button>
           <button onClick={()=>go('payments')}><Wallet size={18}/><span><small>{owner?'К выплате':'Ожидает выплаты'}</small><strong>{rub(Number(data.total.accrued)-Number(data.total.paid))}</strong></span><ChevronRight size={16}/></button>
-        </div>}</section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
+        </div>}</ScenicHero> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
         {issue && <div className="dashboard-error"><Notice>{issue}</Notice>
           <button type="button" className="secondary" onClick={()=>void refresh()}>Повторить загрузку</button></div>}
         <motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:[.22,1,.36,1]}}>
@@ -366,4 +373,4 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<MotionConfig reducedMotion="user"><LazyMotion features={domAnimation} strict><Suspense fallback={<Loading/>}>{initialParams.get('demo')==='1'?<DemoCabinet/>:<App/>}</Suspense></LazyMotion></MotionConfig>);
+createRoot(document.getElementById('root')!).render(<MotionConfig reducedMotion="user"><LazyMotion features={domAnimation} strict><Suspense fallback={null}>{initialParams.get('demo')==='1'?<><DemoCabinet/><StartupReady/></>:<App/>}</Suspense></LazyMotion></MotionConfig>);

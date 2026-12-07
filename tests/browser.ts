@@ -511,3 +511,58 @@ test('Мобильный черновик сохраняет счёт и фот�
   await dialog.getByRole('heading',{name:'Тип стройки'}).waitFor();
   assert.deepEqual(errors,[]);
 });
+
+test('Заставка появляется до загрузки кабинета, а фон можно остановить',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  const context=await browser.newContext({...devices['iPhone 13']});
+  let releaseDashboard!:()=>void;
+  const blocked=new Promise<void>(resolve=>{releaseDashboard=resolve;});
+  t.after(releaseDashboard);
+  await context.route(url=>url.pathname==='/api/dashboard',async route=>{
+    await blocked;
+    await route.continue();
+  });
+  const {page,errors}=await open(context,app.url,owner);
+  const startup=page.locator('#startup');
+  await startup.getByText('Загружаем кабинет BLACK CONSTRUCTION…',{exact:true}).waitFor();
+  assert.equal(await startup.locator('.startup-hoist').evaluate(node=>getComputedStyle(node,'::before').animationName),'startup-lift');
+  await fits(page);
+  const bay=await startup.locator('.startup-bay').boundingBox();
+  assert.ok(bay&&bay.x>=0&&bay.x+bay.width<=(page.viewportSize()?.width??0));
+  const scene=await startup.locator('.startup-scene').boundingBox();
+  assert.ok(bay&&scene&&scene.x+scene.width<bay.x+bay.width);
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/crane-startup.png',animations:'disabled',scale:'css',
+  });
+  releaseDashboard();
+  await startup.waitFor({state:'detached'});
+  const hero=page.locator('.scenic-hero');
+  await hero.getByRole('button',{name:'Проверить отчёты'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('.scenic-hero')?.getAttribute('data-scene')==='playing');
+  const transform=await hero.evaluate(node=>getComputedStyle(node,'::before').transform);
+  await page.waitForFunction(previous=>{
+    const hero=document.querySelector('.scenic-hero');
+    return hero&&getComputedStyle(hero,'::before').transform!==previous;
+  },transform);
+  await hero.locator('.hero-summary,.hero-inner > *').evaluateAll(async elements=>{
+    await Promise.all(elements.flatMap(node=>node.getAnimations().map(animation=>animation.finished)));
+  });
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/scenic-cabinet.png',scale:'css',
+  });
+  const pause=hero.getByRole('button',{name:'Приостановить анимацию фона'});
+  await pause.click();
+  const play=hero.getByRole('button',{name:'Запустить анимацию фона'});
+  await play.waitFor();
+  assert.equal(await hero.evaluate(node=>getComputedStyle(node,'::before').animationPlayState),'paused');
+  await page.reload();
+  await play.waitFor();
+  await play.click();
+  assert.equal(await hero.evaluate(node=>getComputedStyle(node,'::before').animationPlayState),'running');
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await page.waitForFunction(()=>document.querySelector('.scenic-hero')?.getAttribute('data-scene')==='paused');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await hero.evaluate(node=>getComputedStyle(node,'::before').animationName),'none');
+  assert.equal(await pause.count(),0);
+  assert.deepEqual(errors,[]);
+});
