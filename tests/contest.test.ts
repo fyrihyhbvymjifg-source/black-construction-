@@ -84,6 +84,11 @@ test('Бот запускает конкурс, отчёты дают баллы
   const revision=events.find(e=>e.payload.chat_id===String(deputy) && e.payload.reply_markup?.inline_keyboard[0][0].text==='Открыть доработку');
   assert.match(revision?.payload.reply_markup?.inline_keyboard[0][0].web_app?.url ?? '',new RegExp(medium.id));
 
+  await request('/reports/'+tiedMedium.id+'/review',owner,'POST',{version:1,decision:'approved',contestVerified:true});
+  assert.deepEqual((await request('/contest',deputy)).personal,{points:0,place:null,prize:0,next:{place:1,gap:1}});
+  await command(deputy,'/конкурс');
+  assert.match(events.at(-1)?.payload.text??'',/Ваши баллы: 0[\s\S]*До равенства с 1-м местом: 1 б\./);
+
   await press(owner,'contest:confirm');
   await press(owner,button('Подтвердить завершение')!);
   assert.equal((await request('/contest')).contest.active,false);
@@ -91,7 +96,7 @@ test('Бот запускает конкурс, отчёты дают баллы
   await request('/reports/'+old.id+'/review',owner,'POST',{version:1,decision:'approved'});
   await handleUpdate(pool,send,botConfig,{update_id:update++,callback_query:{id:'contest-review',from:{id:owner},data:`c:${high.id}:1`,
     message:{chat:{id:Number(settings.groupId),type:'supergroup'},message_id:update}}});
-  for (const [id,version] of [[medium.id,2],[tiedMedium.id,1],[tiedHigh.id,1]]) {
+  for (const [id,version] of [[medium.id,2],[tiedHigh.id,1]]) {
     await request('/reports/'+id+'/review',owner,'POST',{version,decision:'approved',contestVerified:true});
   }
   await request('/reports/'+high.id+'/review',owner,'POST',{version:1,decision:'approved',contestVerified:true});
@@ -106,6 +111,7 @@ test('Бот запускает конкурс, отчёты дают баллы
   await request('/owner/contest/'+active.id+'/publish',owner,'POST');
   const finalized=await request('/contest?id='+active.id,deputy);
   assert.ok(finalized.contest.finalized_at);
+  assert.deepEqual(finalized.personal,{points:1,place:2,prize:3_000_000,next:null});
   assert.deepEqual(finalized.brigades,[{name:'Север',points:1}]);
   await drain();
   assert.ok(events.some(e=>e.payload.message_thread_id===15 && e.payload.text?.includes('Итоги конкурса')));

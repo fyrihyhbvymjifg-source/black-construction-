@@ -242,13 +242,20 @@ export async function review(db: PoolClient, actor: Actor, id: string, version: 
 
 export async function payout(db: PoolClient, actor: Actor, id: string, step: 'authorize' | 'pay') {
   requireRole(actor, 'owner');
+  await db.query('SELECT id FROM reports WHERE id=$1 FOR UPDATE',[id]);
   const row = (await db.query('SELECT * FROM payouts WHERE report_id=$1 FOR UPDATE', [id])).rows[0];
   if (!row) throw new Problem(404, 'Начисление не найдено.');
   if (step === 'authorize' && row.authorized_at || step === 'pay' && row.paid_at) return;
   if (step === 'pay' && !row.authorized_at) throw new Problem(409, 'Сначала разрешите выплату.');
   const field = step === 'authorize' ? 'authorized_at' : 'paid_at';
   await db.query(`UPDATE payouts SET ${field}=now()${step === 'pay' ? ',paid_amount=amount' : ''} WHERE report_id=$1`, [id]);
-  await enqueue(db, `payout:${id}:${step}`, 'payout', { id, deputy: row.deputy_id, amount: step==='pay'?Number(row.amount)-Number(row.paid_amount):row.amount, step });
+  const amount=step==='pay'?Number(row.amount)-Number(row.paid_amount):Number(row.amount);
+  if (step==='pay' && amount>0) {
+    await db.query(`INSERT INTO transfers(id,request_id,deputy_id,amount,account)
+      SELECT $1,$1,deputy_id,$2,account FROM reports WHERE id=$1`,[id,amount]);
+    await db.query('INSERT INTO transfer_items(transfer_id,report_id,amount) VALUES($1,$1,$2)',[id,amount]);
+  }
+  await enqueue(db, `payout:${id}:${step}`, 'payout', { id, deputy: row.deputy_id, amount, step });
   await audit(db, actor.id, step === 'authorize' ? 'Выплата разрешена' : 'Выплата подтверждена', { report: id, amount: row.amount });
 }
 

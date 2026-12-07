@@ -28,6 +28,14 @@ export type Update = {
 };
 type Outbox = { id: string; kind: string; data: Record<string, string>; progress: { album?: boolean; digest?:boolean; invite?:string } | null; attempts: number };
 const format = (n: unknown) => Number(n).toLocaleString('ru-RU') + ' ₽';
+function missingTransferButton(publicUrl:string,id:string) {
+  const button=cabinetButton(publicUrl,'Не получил перевод','payments');
+  const url=new URL(button.web_app.url);
+  url.searchParams.set('transfer',id);
+  url.searchParams.set('dispute','1');
+  return {...button,web_app:{url:url.href}};
+}
+
 const reportStatus = (status:string) => ({submitted:'На проверке',approved:'Принят и учтён в прибыли',rejected:'Отклонён',revision:'На доработке',active:'Черновик'} as Record<string,string>)[status] ?? status;
 const short = (id: string) => id.slice(0,8).toUpperCase();
 const target = (chat: string | number, topic?: number | null) => ({
@@ -428,13 +436,16 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
         if(current) await privateNotice(data.deputy,data.status==='submitted'?`⏰ Отчёт #${short(data.id)} всё ещё ждёт проверки.`:
           `⏰ Отчёт #${short(data.id)} ждёт ваших исправлений.`,cabinetButton(config.PUBLIC_URL,'Открыть отчёт','reports',data.id));
       } else if(event.kind==='support_request') {
-        const request=(await db.query('SELECT author_name,screen FROM support_requests WHERE id=$1 AND closed_at IS NULL',[data.id])).rows[0];
+        const request=(await db.query(`SELECT sr.author_name,sr.screen,t.amount,t.account,t.proof_file_id FROM support_requests sr
+          LEFT JOIN transfers t ON t.id=sr.transfer_id WHERE sr.id=$1 AND sr.closed_at IS NULL`,[data.id])).rows[0];
         if(request) {
           const button=cabinetButton(config.PUBLIC_URL,'Открыть обращение','support');
           const url=new URL(button.web_app.url);
           url.searchParams.set('ticket',data.id);
-          await privateNotice(config.OWNER_ID,`🛠 Новое обращение #${short(data.id)}\n${request.author_name} · ${request.screen}`,
-            {...button,web_app:{url:url.href}});
+          const message=request.amount
+            ? `💳 ${request.author_name} не получил перевод.\nСумма: ${format(request.amount)}\nСчёт: ${request.account}${request.proof_file_id?'\nСкриншот перевода есть в обращении.':''}`
+            : `🛠 Новое обращение #${short(data.id)}\n${request.author_name} · ${request.screen}`;
+          await privateNotice(config.OWNER_ID,message,{...button,web_app:{url:url.href}});
         }
       } else if(event.kind==='team_notice') {
         if((await db.query('SELECT 1 FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL',[data.deputy])).rowCount) {
@@ -498,7 +509,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           await send(data.proof?'sendPhoto':'sendMessage',{...target(settings.group_id,settings.payments_topic),...(data.proof?{photo:data.proof,caption:text+'\n'+person.nickname}:{text:text+'\n'+person.nickname})});
           await db.query(`UPDATE outbox SET progress='{"album":true}' WHERE id=$1`,[event.id]);return true;
         }
-        await privateNotice(data.deputy,text);
+        await privateNotice(data.deputy,text,missingTransferButton(config.PUBLIC_URL,data.id));
       } else if (event.kind === 'decision' || event.kind === 'payout') {
         const row=(await db.query(reportSelect+' WHERE r.id=$1',[data.id])).rows[0];
         if(!row || (event.kind==='decision' && (row.status!==data.decision || (data.version && row.version!==Number(data.version)))) ||
@@ -522,8 +533,10 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           await db.query("UPDATE outbox SET progress='{\"album\":true}',last_error=NULL WHERE id=$1", [event.id]);
           return true;
         }
-        await privateNotice(data.deputy,message+contestInfo,cabinetButton(config.PUBLIC_URL,
-          data.decision==='revision'?'Открыть доработку':'Открыть отчёт','reports',data.id));
+        const button=event.kind==='payout'&&data.step==='pay'
+          ? missingTransferButton(config.PUBLIC_URL,data.id)
+          : cabinetButton(config.PUBLIC_URL,data.decision==='revision'?'Открыть доработку':'Открыть отчёт','reports',data.id);
+        await privateNotice(data.deputy,message+contestInfo,button);
       } else if (event.kind === 'contest_started' && settings.group_id) {
         const text = await contestAnnouncement(db,data.id,settings.timezone);
         if (text) {

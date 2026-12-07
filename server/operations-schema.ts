@@ -67,5 +67,20 @@ CREATE TABLE IF NOT EXISTS support_requests (
   created_at timestamptz NOT NULL DEFAULT now(),
   closed_at timestamptz
 );
+ALTER TABLE support_requests ADD COLUMN IF NOT EXISTS transfer_id uuid REFERENCES transfers(id);
+CREATE UNIQUE INDEX IF NOT EXISTS support_requests_transfer ON support_requests(transfer_id);
+CREATE INDEX IF NOT EXISTS transfer_items_report ON transfer_items(report_id);
+-- Earlier single-report confirmations did not create a transfer record.
+WITH unrecorded AS (
+  SELECT p.report_id,p.deputy_id,r.account,p.paid_at,
+    p.paid_amount-coalesce((SELECT sum(t.amount) FROM transfer_items t WHERE t.report_id=p.report_id),0) AS amount
+  FROM payouts p JOIN reports r ON r.id=p.report_id WHERE p.paid_at IS NOT NULL
+), inserted AS (
+  INSERT INTO transfers(id,request_id,deputy_id,amount,account,created_at)
+  SELECT report_id,report_id,deputy_id,amount,account,paid_at FROM unrecorded WHERE amount>0
+  ON CONFLICT DO NOTHING RETURNING id,amount
+)
+INSERT INTO transfer_items(transfer_id,report_id,amount)
+SELECT id,id,amount FROM inserted;
 CREATE INDEX IF NOT EXISTS support_requests_created ON support_requests(created_at DESC);
 `;

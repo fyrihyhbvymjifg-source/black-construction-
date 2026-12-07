@@ -154,21 +154,21 @@ export function Photo({ id, stage }: { id: string; stage: 'start'|'end' }) {
   return <figure className="photo"><button type="button" aria-expanded={zoom} disabled={!state.url} onClick={() => setZoom(!zoom)} className={zoom?'zoom':''} aria-label={'Увеличить фото: '+label}>
     {state.url ? <img src={state.url} alt={label}/> : <span><FileImage size={20}/> {state.error ?? 'Загрузка…'}</span>}</button><figcaption>{label}</figcaption></figure>;
 }
-export function ActionForm({ submit, children, label = 'Сохранить', valueClass = 'primary' }: {
-  submit: (data: FormData) => Promise<void>; children: ReactNode; label?: string; valueClass?: string;
+export function ActionForm({ submit, children, label = 'Сохранить', valueClass = 'primary', disabled = false }: {
+  submit: (data: FormData) => Promise<void>; children: ReactNode; label?: string; valueClass?: string; disabled?:boolean;
 }) {
   const [pending,setPending] = useState(false);
   const [error,setError] = useState('');
   async function handle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (disabled || pending) return;
     const values = new FormData(event.currentTarget);
     setPending(true); setError('');
     try { await submit(values); } catch (failure) { setError(failure instanceof Error ? failure.message : 'Ошибка соединения.'); }
     finally { setPending(false); }
   }
-  return <form className="form" onSubmit={handle}><fieldset disabled={pending}>{children}</fieldset>
-    {error && <Notice>{error}</Notice>}<button type="submit" className={valueClass} disabled={pending}>{pending?'Сохранение…':label}</button></form>;
+  return <form className="form" onSubmit={handle}><fieldset disabled={disabled || pending}>{children}</fieldset>
+    {error && <Notice>{error}</Notice>}<button type="submit" className={valueClass} disabled={disabled || pending}>{pending?'Сохранение…':label}</button></form>;
 }
 export function Pagination({ page, more, onChange }: {page:number;more:boolean;onChange:(page:number)=>void}) {
   if (!page && !more) return null;

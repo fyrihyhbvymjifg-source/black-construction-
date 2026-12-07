@@ -304,6 +304,12 @@ test('Конкурс на телефоне, призы, проверка /time �
   await page.getByRole('button',{name:/Конкурс команды Баллы/}).click();
   await page.getByRole('heading',{name:'Строительный кубок'}).waitFor();
   await page.getByRole('heading',{name:'Призовой фонд'}).waitFor();
+  await page.getByRole('heading',{name:'Мой результат'}).waitFor();
+  await page.getByText('Вы на первом месте',{exact:true}).waitFor();
+  assert.match(await page.locator('.forecast-stats').innerText(),/Прогноз приза[\s\S]*3\s000\s000 ₽/);
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.locator('.contest-forecast').screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/contest-forecast.png',animations:'disabled',scale:'css',
+  });
   await page.getByRole('heading',{name:'Таблица участников'}).waitFor();
   await page.getByRole('list',{name:'Баллы участников'}).getByText('Cup_Builder · вы',{exact:true}).waitFor();
   await page.getByText('2 б.',{exact:true}).waitFor();
@@ -349,6 +355,32 @@ test('Мобильный профиль, календарь и частична�
   await ownerPhone.getByRole('button',{name:'Скрин',exact:true}).click();
   await ownerPhone.getByRole('img',{name:'Скриншот перевода'}).waitFor();
   await ownerPhone.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+  await navigation(page,false,'Выплаты');
+  await page.getByRole('button',{name:'Не получил перевод',exact:true}).click();
+  const dispute=page.getByRole('dialog',{name:'Не получил перевод'});
+  await dispute.getByRole('button',{name:'Закрыть',exact:true}).click();
+  const {id:transferId}=await transferResult.json();
+  await page.goto(app.url+'?view=payments&transfer='+transferId+'&dispute=1');
+  await dispute.getByText('BANK-22',{exact:true}).waitFor();
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/transfer-dispute.png',animations:'disabled',scale:'css',
+  });
+  await dispute.getByRole('textbox',{name:'Комментарий (необязательно)'}).fill('Проверил: деньги не пришли.');
+  await dispute.getByRole('button',{name:'Отправить обращение'}).click();
+  await dispute.getByRole('status').getByText(/Обращение #[A-F0-9]+ отправлено/).waitFor();
+  await dispute.getByRole('button',{name:'Готово'}).click();
+  const transferDetails=page.getByRole('dialog',{name:'Перевод',exact:true});
+  await transferDetails.getByText(/Обращение отправлено · #[A-F0-9]+/).waitFor();
+  await transferDetails.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await page.getByText(/Обращение отправлено · #[A-F0-9]+/).waitFor();
+  const ticketId=(await (await app.call('/owner/support')).json()).rows[0].id;
+  await ownerPhone.goto(app.url+'?view=support&ticket='+ticketId);
+  const ticket=ownerPhone.getByRole('dialog',{name:/Обращение #/});
+  await ticket.getByText('BANK-22',{exact:true}).waitFor();
+  await ticket.getByText('Проверил: деньги не пришли.',{exact:true}).waitFor();
+  await ticket.getByRole('button',{name:'Показать скриншот перевода'}).click();
+  await ticket.getByRole('img',{name:'Скриншот перевода'}).waitFor();
+  await fits(page);
   await ownerPhone.goto(app.url+'?view=analytics');
   await ownerPhone.getByRole('heading',{name:'Календарь активности'}).waitFor();
   await ownerPhone.locator('.active-day').first().click();
@@ -428,5 +460,54 @@ test('Кабинет повторяет неудачную загрузку и �
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowLeft');
   assert.match(await chart.locator('output').innerText(),/-1\s200\s000/);
+  assert.deepEqual(errors,[]);
+});
+
+test('Мобильный черновик сохраняет счёт и фото при потере сети и повторном входе',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Offline_Builder',weeklyNorm:5})).status,200);
+  const context=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(context,app.url,deputy);
+  const openWizard=()=>page.getByRole('button',{name:'Подать отчёт',exact:true}).first().click();
+  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(entry=>entry.name.includes('/assets/construction-')&&entry.name.endsWith('.js')));
+  await context.setOffline(true);
+  await openWizard();
+  const dialog=page.getByRole('dialog',{name:'Отчёт о стройке'});
+  const next=dialog.getByRole('button',{name:'Далее',exact:true});
+  await dialog.getByText('Нет сети',{exact:true}).waitFor();
+  await dialog.getByRole('button',{name:/Высокая стройка/}).click();
+  await next.click();
+  await dialog.getByRole('textbox',{name:'Игровой банковский счёт'}).fill('BANK-OFFLINE');
+  await next.click();
+  for(const [number,colour] of [[1,'#3053b9'],[2,'#d46632']] as const) {
+    await dialog.getByLabel('Скриншот '+number,{exact:true}).setInputFiles({
+      name:'offline-'+number+'.png',mimeType:'image/png',buffer:await image(colour),
+    });
+  }
+  await next.click();
+  await dialog.getByRole('textbox',{name:'Окончание КД'}).fill('18:23');
+  await next.click();
+  await dialog.getByText('Черновик сохранён на устройстве',{exact:true}).waitFor();
+  const send=dialog.getByRole('button',{name:'Отправить в Telegram'});
+  assert.equal(await send.isDisabled(),true);
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/draft-offline.png',animations:'disabled',scale:'css',
+  });
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  await openWizard();
+  assert.equal(await send.isDisabled(),true);
+  await dialog.getByRole('img',{name:'Скриншот 2 перед отправкой'}).waitFor();
+  await context.setOffline(false);
+  await page.reload();
+  await openWizard();
+  await dialog.getByText('BANK-OFFLINE',{exact:true}).waitFor();
+  await dialog.getByRole('img',{name:'Скриншот 1 перед отправкой'}).waitFor();
+  await send.click();
+  await page.getByText('Отчёт отправлен на проверку',{exact:true}).waitFor();
+  const reports=(await app.pool.query('SELECT account,kind,cooldown,status FROM reports')).rows;
+  assert.deepEqual(reports,[{account:'BANK-OFFLINE',kind:'high',cooldown:'18:23',status:'submitted'}]);
+  await openWizard();
+  await dialog.getByRole('heading',{name:'Тип стройки'}).waitFor();
   assert.deepEqual(errors,[]);
 });

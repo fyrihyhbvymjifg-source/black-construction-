@@ -72,3 +72,17 @@
 .construction-picker input[type=file] { position:absolute; inset:0; opacity:0; height:100%; cursor:pointer; }
 .construction-picker img { width:100%; height:82px; object-fit:cover; border-radius:7px; }
 .construction-picker small { max-width:100%; overflow-wrap:anywhere; }
+.draft-status {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:5px 12px;
+  padding:8px 10px;
+  border:1px solid #3b5064;
+  border-radius:8px;
+  color:#bed1df;
+  background:#101a29;
+  font-size:12px;
+}
+.draft-status strong { color:#f0d48a; }

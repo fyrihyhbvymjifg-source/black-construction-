@@ -6,7 +6,8 @@ import './contest.css';
 
 type Contest = {id:string;starts_at:string;ends_at:string;active:boolean;settings:ContestSettings;finalized_at:string|null};
 type Standing = {nickname:string;mine:boolean;place:number;points:number;medium:number;high:number;prize:number};
-type Board = {contest:Contest|null;standings:Standing[];pending:number;recent:Contest[];brigades:{name:string;points:number}[]};
+type Board = {contest:Contest|null;standings:Standing[];pending:number;recent:Contest[];brigades:{name:string;points:number}[];
+  personal:{points:number;place:number|null;prize:number;next:{place:number;gap:number}|null}|null};
 
 function Countdown({deadline}:{deadline:string}) {
   const [now,setNow]=useState(Date.now);
@@ -82,7 +83,7 @@ export function ContestPage({data}:{data:Dashboard}) {
   },[selected,revision]);
 
   const contest = value?.contest;
-  const mine = value?.standings.find(row=>row.mine);
+  const personal = value?.personal;
   return <>
     <section className="card contest-hero">
       <Trophy className="contest-emblem" size={114} strokeWidth={1} aria-hidden="true"/>
@@ -110,6 +111,16 @@ export function ContestPage({data}:{data:Dashboard}) {
       </div>)}</div>
       {contest.settings.prizes.some(Boolean) && <p className="muted">При равных баллах призы за занятые места делятся поровну. Округление до целых рублей.</p>}
     </Panel>}
+    {contest && !owner && personal && <Panel title="Мой результат" className="contest-forecast"
+      subtitle={contest.finalized_at?'Итоги опубликованы':contest.active?'По одобренным отчётам':'Приём завершён, результаты ещё могут измениться'}>
+      <dl className="forecast-stats">
+        <div><dt>Место</dt><dd>{personal.place??'Вне зачёта'}</dd></div>
+        <div><dt>Мои баллы</dt><dd>{personal.points}</dd></div>
+        {contest.settings.prizes.some(Boolean)&&<div><dt>{contest.finalized_at?'Итоговый приз':'Прогноз приза'}</dt><dd>{rub(personal.prize)}</dd></div>}
+      </dl>
+      {personal.next&&<p className="forecast-target"><Trophy size={18}/><span>До равенства с {personal.next.place}-м местом <strong>+{personal.next.gap} б.</strong></span></p>}
+      {contest.active&&personal.place===1&&<p className="forecast-target"><Trophy size={18}/> Вы на первом месте</p>}
+    </Panel>}
     <Panel title="Таблица участников" subtitle={value?.pending ? `На проверке и доработке: ${value.pending}` : undefined}
       action={value && value.recent.length>1 ? <label className="contest-history">Период конкурса
         <select value={selected} onChange={event=>setSelected(event.target.value)}>
@@ -120,7 +131,6 @@ export function ContestPage({data}:{data:Dashboard}) {
       {error && <Notice>{error}</Notice>}
       {!value && !error && <p role="status" className="muted">Загрузка таблицы…</p>}
       {value && !contest && <Empty icon={Trophy} title="Конкурс ещё не запускали" note={owner?'В боте выберите срок: 3, 7 или 14 дней.':undefined}/>}
-      {contest && !owner && <p className="contest-personal">Мои баллы <strong>{mine?.points ?? 0}</strong>{mine && <span>Место {mine.place}</span>}</p>}
       {contest && value?.standings.length===0 && <Empty icon={Trophy} title="В зачёте пока нет одобренных строек"/>}
       {value && value.standings.length>0 && <ol className="contest-ranking" aria-label="Баллы участников">
         {value.standings.map((row,index)=><motion.li key={row.nickname} className={row.mine?'contest-mine':undefined}

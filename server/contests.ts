@@ -49,15 +49,31 @@ function formatAnnouncement(settings:ContestSettings,starts:Date,ends:Date,timez
   ].filter(Boolean).join('\n\n');
 }
 
+function personalStanding(standings:Standing[], active:boolean) {
+  const mine=standings.find(row=>row.mine);
+  const points=mine?.points??0;
+  let next:Standing|undefined;
+  if (active) {
+    for (const row of standings) {
+      if (row.points<=points) break;
+      next=row;
+    }
+  }
+  return {points,place:mine?.place??null,prize:mine?.prize??0,
+    next:next ? {place:next.place,gap:next.points-points} : null};
+}
+
 export async function contestBoard(pool:Pick<Pool,'query'>, viewer:string, id?:string) {
   const recent = (await pool.query<Contest>(`SELECT ${contestFields} FROM contests ORDER BY starts_at DESC LIMIT 10`)).rows;
   const contest = id ? (await pool.query<Contest>(`SELECT ${contestFields} FROM contests WHERE id=$1`,[id])).rows[0] : recent[0];
   if (id && !contest) throw new Problem(404,'Конкурс не найден.');
-  if (!contest) return {contest:null,standings:[],pending:0,recent,brigades:[]};
+  if (!contest) return {contest:null,standings:[],pending:0,recent,brigades:[],personal:null};
   const saved=(await pool.query<{results:Results|null}>('SELECT results FROM contests WHERE id=$1',[contest.id])).rows[0]?.results;
   const settings=contest.settings??defaultContestSettings;
-  if(saved) return {contest:{...contest,settings},standings:saved.standings.map(({member,...row})=>({...row,mine:member===viewer})),
-    pending:0,recent,brigades:saved.brigades};
+  if(saved) {
+    const standings=saved.standings.map(({member,...row})=>({...row,mine:member===viewer}));
+    return {contest:{...contest,settings},standings,pending:0,recent,brigades:saved.brigades,personal:personalStanding(standings,false)};
+  }
   const {rows} = await pool.query<{
     nickname:string;mine:boolean;medium:number;high:number;pending:number;points:number;place:number;tied:number;
   }>(`WITH scores AS (
@@ -76,15 +92,12 @@ export async function contestBoard(pool:Pick<Pool,'query'>, viewer:string, id?:s
     FROM contests c JOIN contest_brigades b ON b.contest_id=c.id JOIN reports r ON r.deputy_id=b.deputy_id
     WHERE c.id=$1 AND r.status='approved' AND r.contest_verified AND r.first_submitted_at>=c.starts_at AND r.first_submitted_at<c.ends_at
     GROUP BY b.brigade ORDER BY points DESC,name`,[contest.id])).rows;
-  return {
-    contest:{...contest,settings},
-    standings:rows.filter(row=>row.points>0).map(({pending,tied,...row})=>{
-      const prize = Math.floor(settings.prizes.slice(row.place-1,row.place-1+tied).reduce((sum,value)=>sum+value,0)/tied);
-      return {...row,prize};
-    }),
-    pending:rows.reduce((total,row)=>total+row.pending,0),
-    recent,brigades,
-  };
+  const standings=rows.filter(row=>row.points>0).map(({pending,tied,...row})=>{
+    const prize = Math.floor(settings.prizes.slice(row.place-1,row.place-1+tied).reduce((sum,value)=>sum+value,0)/tied);
+    return {...row,prize};
+  });
+  return {contest:{...contest,settings},standings,pending:rows.reduce((total,row)=>total+row.pending,0),
+    recent,brigades,personal:personalStanding(standings,contest.active)};
 }
 
 async function changeContest(pool:Pool, owner:string, id:string, duration?:string) {
@@ -152,7 +165,7 @@ export async function handleContest(pool:Pool, send:TelegramCall, config:Pick<Co
     if (start) await changeContest(pool,actor.id,start[2],start[1]);
     if (finish) await changeContest(pool,actor.id,finish[1]);
     if (publish) await finalizeContest(pool,actor.id,publish[1]);
-    const {contest,standings,pending} = await contestBoard(pool,actor.id);
+    const {contest,standings,pending,personal} = await contestBoard(pool,actor.id);
     const settings = await company(pool);
     const timezone = settings.timezone;
     const draft = settings.contest_settings as ContestSettings|null ?? defaultContestSettings;
@@ -185,9 +198,15 @@ export async function handleContest(pool:Pool, send:TelegramCall, config:Pick<Co
     }
     keyboard.push([backToMenu]);
     const status = contest ? (contest.active ? 'Приём отчётов открыт' : 'Приём отчётов завершён') : 'Конкурс ещё не запускали';
+    const forecast=actor.role==='deputy'&&personal&&contest
+      ? [personal.place?('Ваше место: '+personal.place):'Место появится после первых баллов.',
+        'Ваши баллы: '+personal.points,
+        contest.settings.prizes.some(Boolean)?(contest.finalized_at?'Итоговый приз: ':'Прогноз приза: ')+money(personal.prize):'',
+        personal.next?'До равенства с '+personal.next.place+'-м местом: '+personal.next.gap+' б.':''].filter(Boolean).join('\n')
+      : '';
     await showBotScreen(send,chat.id,{
       text:['🏆 '+(contest?.settings.title ?? 'Конкурс команды'),status,range,rules,
-        prizeLines(contest?.settings ?? settings.contest_settings ?? defaultContestSettings),podium,pending ? `На проверке и доработке: ${pending}` : '',
+        prizeLines(contest?.settings ?? settings.contest_settings ?? defaultContestSettings),forecast,podium,pending ? `На проверке и доработке: ${pending}` : '',
         action==='contest:confirm' && contest?.active ? 'Завершить приём прямо сейчас?' : ''].filter(Boolean).join('\n\n'),
       reply_markup:{inline_keyboard:keyboard}},callback);
   } catch (error) {

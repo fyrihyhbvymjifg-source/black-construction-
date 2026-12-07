@@ -149,7 +149,10 @@ function App() {
   const [taking,setTaking] = useState(false);
   const [finder,setFinder]=useState(false);
   const [reportIssue,setReportIssue]=useState(false);
-  const [transfer,setTransfer]=useState<string>();
+  const [transfer,setTransfer]=useState<{id:string;dispute?:boolean}|undefined>(()=>{
+    const id=initialParams.get('transfer');
+    return initialView==='payments'&&id ? {id,dispute:initialParams.get('dispute')==='1'} : undefined;
+  });
   const activitySession=useRef(crypto.randomUUID());
   const openConstruction = useRef(initialParams.get('flow') === 'construction');
   const [linkedReport,setLinkedReport] = useState(initialParams.get('report'));
@@ -216,6 +219,10 @@ function App() {
   },[data]);
 
   const actorId = data?.actor.id;
+  const deputySession=data?.actor.role==='deputy';
+  useEffect(()=>{
+    if(deputySession) void import('./construction.js').catch(()=>undefined);
+  },[deputySession]);
   useEffect(()=>{
     if(actorId) void api('/activity','POST',{session:activitySession.current}).catch(()=>undefined);
   },[actorId]);
@@ -349,9 +356,10 @@ function App() {
     {finder&&data&&<GlobalSearch close={()=>setFinder(false)} select={(kind,id)=>{
       setFinder(false);
       if(kind==='report')void openReportById(id);
-      else setTransfer(id);
+      else setTransfer({id});
     }}/>}
-    {transfer&&data&&<TransferLookup id={transfer} close={()=>setTransfer(undefined)} timezone={timezone}/>}
+    {transfer&&data&&<TransferLookup key={transfer.id} id={transfer.id} startDispute={transfer.dispute} onDispute={()=>void refresh()}
+      close={()=>setTransfer(undefined)} timezone={timezone} canDispute={!owner}/>}
     {reportIssue&&data&&<SupportForm screen={tab.id} close={()=>setReportIssue(false)}/>}
     </Suspense>
     <AnimatePresence>{toast && <motion.div className="toast" role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}}>{toast}</motion.div>}</AnimatePresence>

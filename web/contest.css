@@ -44,3 +44,27 @@
 @media (max-width:410px) {
   .contest-prize-inputs { grid-template-columns: 1fr; }
 }
+.contest-forecast { border-color: #566441; }
+.forecast-stats {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));
+  gap:8px;
+}
+.forecast-stats > div {
+  display:grid;
+  align-content:start;
+  gap:5px;
+  min-width:0;
+  background:#151b26;
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:11px;
+}
+.forecast-stats dt { color:var(--muted); font-size:12px; }
+.forecast-stats dd { color:var(--accent); font-size:clamp(17px,3vw,26px); font-weight:760; }
+@media (max-width:520px) {
+  .forecast-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .forecast-stats > :nth-child(3):last-child { grid-column:1/-1; }
+}
+.forecast-target { margin-top: 12px; display:flex; align-items:center; gap:8px; color:#d5ddc8; font-size:13px; }
+.forecast-target svg,.forecast-target strong { color:var(--accent); }

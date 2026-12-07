@@ -89,25 +89,35 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.post('/support', uploads.fields([{name:'screenshot',maxCount:1}]), async (req,res)=>{
     const data=z.object({
       requestId:id,description:text(1500),screen:z.string().regex(/^[a-z][a-z-]{0,40}$/),
-      appVersion:z.string().trim().min(1).max(80),
+      appVersion:z.string().trim().min(1).max(80),transferId:id.optional(),
     }).parse(req.body);
     const image=await screenshot(req,'screenshot');
-    await change(res.locals.actor, async (db,actor)=>{
-      const saved=await db.query(`INSERT INTO support_requests(id,author_id,author_name,description,screen,app_version,screenshot)
-        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-      [data.requestId,actor.id,actor.name,data.description,data.screen,data.appVersion,image?.bytes]);
+    const ticket=await change(res.locals.actor, async (db,actor)=>{
+      if(data.transferId) {
+        requireRole(actor,'deputy');
+        const owned=await db.query('SELECT 1 FROM transfers WHERE id=$1 AND deputy_id=$2',[data.transferId,actor.id]);
+        if(!owned.rowCount) throw new Problem(404,'Перевод не найден.');
+      }
+      const saved=await db.query(`INSERT INTO support_requests(id,author_id,author_name,description,screen,app_version,screenshot,transfer_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+      [data.requestId,actor.id,actor.name,data.description,data.transferId?'payments':data.screen,data.appVersion,image?.bytes,data.transferId]);
       if (saved.rowCount) {
         await enqueue(db,'support:'+data.requestId,'support_request',{id:data.requestId});
-        return;
+        return data.requestId;
       }
-      const prior=(await db.query('SELECT author_id,description,screen,app_version,screenshot FROM support_requests WHERE id=$1',
+      if(data.transferId) {
+        const existing=await db.query('SELECT id FROM support_requests WHERE transfer_id=$1 AND author_id=$2',[data.transferId,actor.id]);
+        if(existing.rows[0]) return existing.rows[0].id as string;
+      }
+      const prior=(await db.query('SELECT author_id,description,screen,app_version,screenshot,transfer_id FROM support_requests WHERE id=$1',
         [data.requestId])).rows[0];
-      if(prior.author_id!==actor.id || prior.description!==data.description || prior.screen!==data.screen ||
+      if(!prior || prior.transfer_id || data.transferId || prior.author_id!==actor.id || prior.description!==data.description || prior.screen!==data.screen ||
         prior.app_version!==data.appVersion || (prior.screenshot ? !image || !prior.screenshot.equals(image.bytes) : Boolean(image))) {
         throw new Problem(409,'Это обращение уже сохранено. Для другого сообщения откройте форму заново.');
       }
+      return data.requestId;
     });
-    res.json({id:data.requestId});
+    res.json({id:ticket});
   });
 
   api.get('/dashboard', async (req, res) => {
@@ -273,9 +283,14 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       WHERE ($1::text IS NULL OR r.deputy_id=$1) AND (coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone)::date=$2::date
       ORDER BY r.started_at`,[actor.role==='owner'?null:actor.id,date])).rows);
   });
+  const transferSelect=`SELECT t.id,t.amount,t.account,t.created_at,d.nickname,t.proof_file_id IS NOT NULL AS has_proof,
+    sr.id AS dispute_id,sr.closed_at AS dispute_closed_at
+    FROM transfers t JOIN deputies d ON d.telegram_id=t.deputy_id
+    LEFT JOIN support_requests sr ON sr.transfer_id=t.id`;
   api.get('/transfers',async(_req,res)=>{
     const actor:Actor=res.locals.actor;
-    res.json((await pool!.query('SELECT t.id,t.amount,t.account,t.created_at,d.nickname,t.proof_file_id IS NOT NULL AS has_proof FROM transfers t JOIN deputies d ON d.telegram_id=t.deputy_id WHERE ($1::text IS NULL OR deputy_id=$1) ORDER BY created_at DESC LIMIT 100',[actor.role==='owner'?null:actor.id])).rows);
+    res.json((await pool!.query(transferSelect+' WHERE ($1::text IS NULL OR t.deputy_id=$1) ORDER BY t.created_at DESC,t.id DESC LIMIT 100',
+      [actor.role==='owner'?null:actor.id])).rows);
   });
   api.get('/transfers/:id/proof',async(req,res)=>{
     const actor:Actor=res.locals.actor;
@@ -285,8 +300,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   });
   api.get('/transfers/:id',async(req,res)=>{
     const actor:Actor=res.locals.actor;
-    const row=(await pool!.query(`SELECT t.id,t.amount,t.account,t.created_at,d.nickname,t.proof_file_id IS NOT NULL AS has_proof
-      FROM transfers t JOIN deputies d ON d.telegram_id=t.deputy_id WHERE t.id=$1 AND ($2::text IS NULL OR t.deputy_id=$2)`,
+    const row=(await pool!.query(transferSelect+' WHERE t.id=$1 AND ($2::text IS NULL OR t.deputy_id=$2)',
     [id.parse(req.params.id),actor.role==='owner'?null:actor.id])).rows[0];
     if(!row) throw new Problem(404,'Перевод не найден.');
     res.json(row);
@@ -304,7 +318,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   const owner = express.Router();
   api.use('/owner', owner);
   owner.use((_req, res, next) => { requireRole(res.locals.actor, 'owner'); next(); });
-  const supportFields='id,author_id,author_name,description,screen,app_version,created_at,closed_at,screenshot IS NOT NULL AS has_screenshot';
+  const supportFields='id,author_id,author_name,description,screen,app_version,created_at,closed_at,transfer_id,screenshot IS NOT NULL AS has_screenshot';
   owner.get('/support',async(req,res)=>{
     const status=z.enum(['open','closed']).default('open').parse(req.query.status);
     const page=z.coerce.number().int().min(0).max(10000).default(0).parse(req.query.page);
@@ -313,7 +327,10 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     res.json({rows:rows.slice(0,30),more:rows.length>30});
   });
   owner.get('/support/:id',async(req,res)=>{
-    const {rows}=await pool!.query(`SELECT ${supportFields} FROM support_requests WHERE id=$1`,[id.parse(req.params.id)]);
+    const {rows}=await pool!.query(`SELECT sr.id,sr.author_id,sr.author_name,sr.description,sr.screen,sr.app_version,sr.created_at,sr.closed_at,
+      sr.screenshot IS NOT NULL AS has_screenshot, CASE WHEN t.id IS NOT NULL THEN json_build_object(
+        'id',t.id,'amount',t.amount::text,'account',t.account,'created_at',t.created_at,'has_proof',t.proof_file_id IS NOT NULL
+      ) END AS transfer FROM support_requests sr LEFT JOIN transfers t ON t.id=sr.transfer_id WHERE sr.id=$1`,[id.parse(req.params.id)]);
     if(!rows[0]) throw new Problem(404,'Обращение не найдено.');
     res.json(rows[0]);
   });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 
-export function useLoad<T>(path:string) {
+export function useLoad<T>(path:string, refreshKey?:string) {
   const [value,setValue] = useState<T>();
   const [error,setError] = useState('');
   const [revision,setRevision] = useState(0);
@@ -14,6 +14,6 @@ export function useLoad<T>(path:string) {
       .then(result => { if (!request.signal.aborted) setValue(result); })
       .catch(error => { if (!request.signal.aborted) setError(error.message); });
     return () => request.abort();
-  },[path,revision]);
+  },[path,revision,refreshKey]);
   return {value,error,reload:()=>setRevision(n=>n+1)};
 }

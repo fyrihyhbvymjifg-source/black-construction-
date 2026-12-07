@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { ArrowLeft, ArrowRight, Banknote, Camera, Check, Clock3, FileCheck2, Wallet } from 'lucide-react';
 import { api, haptic, kindLabels, rub, uploadEvidence, type Dashboard, type Kind, type Report } from './api.js';
 import { ActionForm, motion, Notice, Photo } from './ui.js';
+import { finishDraft, readDraft, saveDraft, type ReportDraft } from './report-drafts.js';
 import { useLoad } from './resources.js';
 import './construction.css';
 
@@ -80,96 +81,155 @@ function RevisionFeedback({id,version}:{id:string;version:number}) {
 }
 
 export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;report?:Report;close:()=>void;refresh:Refresh}) {
-  const requestId = useRef(crypto.randomUUID());
-  const [step,setStep] = useState(1);
-  const [kind,setKind] = useState<Kind>(report?.kind ?? 'medium');
-  const [account,setAccount] = useState(report?.account ?? data.profile?.account ?? '');
-  const [first,setFirst] = useState<File>();
-  const [second,setSecond] = useState<File>();
-  const [cooldown,setCooldown] = useState(report?.cooldown ?? '');
-  const {value:assignments}=useLoad<{id:string;title:string;report_id:string|null}[]>('/assignments');
-  const [assignment,setAssignment]=useState('');
-  const [progress,setProgress]=useState<Record<string,number>>({});
-  const uploads=useRef<Partial<Record<'start'|'end',{file:File;key:string;saved:boolean}>>>({});
+  const draftKey=data.actor.id+':'+(report?.id??'new');
+  const [draft,setDraft]=useState<ReportDraft>(()=>({
+    requestId:crypto.randomUUID(),reportVersion:report?.version,step:1,kind:report?.kind??'medium',
+    account:report?.account??data.profile?.account??'',cooldown:report?.cooldown??'',assignment:'',photos:{},
+  }));
+  const current=useRef(draft);
+  const [storage,setStorage]=useState<'loading'|'ready'|'saving'|'saved'|'unavailable'>('loading');
+  const [online,setOnline]=useState(navigator.onLine);
+  const [sending,setSending]=useState(false);
+  const [fileError,setFileError]=useState('');
+  const closing=useRef(false);
   const controller=useRef<AbortController|null>(null);
-  useEffect(()=>()=>controller.current?.abort(),[]);
-  async function sendScreenshot(stage:'start'|'end',file:File|undefined,signal:AbortSignal) {
-    if(!file) return undefined;
-    let delivery=uploads.current[stage];
-    if(!delivery || delivery.file!==file) {
-      delivery={file,key:crypto.randomUUID(),saved:false};
-      uploads.current[stage]=delivery;
-    }
-    if(!delivery.saved) {
-      try {
-        await uploadEvidence(stage,delivery.key,file,percent=>setProgress(current=>({...current,[stage]:percent})),signal);
-        delivery.saved=true;
-      } catch(error) {
-        if(!signal.aborted) setProgress(current=>({...current,[stage]:-1}));
-        throw error;
-      }
-    }
-    return delivery.key;
+  const [progress,setProgress]=useState<Record<string,number>>({});
+  const {value:assignments}=useLoad<{id:string;title:string;report_id:string|null}[]>('/assignments');
+  useEffect(()=>{
+    let mounted=true;
+    void readDraft(draftKey).then(saved=>{
+      if(!mounted) return;
+      if(saved&&saved.reportVersion===report?.version) {
+        current.current=saved;setDraft(saved);setStorage('saved');
+      } else setStorage('ready');
+    }).catch(()=>{if(mounted)setStorage('unavailable');});
+    function updateConnection() {setOnline(navigator.onLine);}
+    window.addEventListener('online',updateConnection);
+    window.addEventListener('offline',updateConnection);
+    return ()=>{
+      mounted=false;
+      controller.current?.abort();
+      window.removeEventListener('online',updateConnection);
+      window.removeEventListener('offline',updateConnection);
+    };
+  },[draftKey,report?.version]);
+
+  function update(patch:Partial<ReportDraft>) {
+    const next={...current.current,...patch};
+    current.current=next;
+    setDraft(next);
+    setStorage('saving');
+    return saveDraft(draftKey,next).then(()=>{
+      if(current.current===next)setStorage('saved');
+    }).catch(()=>{
+      if(current.current===next)setStorage('unavailable');
+    });
   }
-  return <ConstructionFrame step={step} close={close} back={step>1?()=>setStep(step-1):undefined}>
+  function changeStep(step:number) {void update({step});}
+  function chooseFile(stage:'start'|'end',file?:File) {
+    if(!file) return;
+    if(!file.size || file.size>8*1024*1024) {
+      setFileError('Выберите непустое изображение размером до 8 МБ.');
+      return;
+    }
+    setFileError('');
+    haptic('light');
+    void update({photos:{...current.current.photos,[stage]:{file,key:crypto.randomUUID()}}});
+  }
+  async function sendScreenshot(stage:'start'|'end',signal:AbortSignal) {
+    const photo=current.current.photos[stage];
+    if(!photo) return undefined;
+    if(photo.uploadedAt&&Date.now()-photo.uploadedAt<23*60*60*1000) return photo.key;
+    try {
+      await uploadEvidence(stage,photo.key,photo.file,percent=>setProgress(previous=>({...previous,[stage]:percent})),signal);
+      await update({photos:{...current.current.photos,[stage]:{...photo,uploadedAt:Date.now()}}});
+    } catch(error) {
+      if(!signal.aborted) setProgress(previous=>({...previous,[stage]:-1}));
+      throw error;
+    }
+    return photo.key;
+  }
+  async function sendReport() {
+    if(!navigator.onLine) throw new Error('Связь пропала. Черновик можно отправить после подключения.');
+    if(controller.current) return;
+    const request=new AbortController();
+    controller.current=request;
+    setSending(true);
+    try {
+      const [start,end]=await Promise.allSettled([sendScreenshot('start',request.signal),sendScreenshot('end',request.signal)]);
+      if(start.status==='rejected') throw start.reason;
+      if(end.status==='rejected') throw end.reason;
+      await api(report ? '/reports/'+report.id+'/complete' : '/reports/complete','POST',{
+        requestId:draft.requestId,kind,account,cooldown,startKey:start.value,endKey:end.value,
+        ...(report?{version:report.version}:assignment?{assignment}:{}),
+      },request.signal);
+      await finishDraft(draftKey,draft.requestId).catch(()=>undefined);
+      closing.current=true;
+      close();
+      await refresh('Отчёт отправлен на проверку');
+    } finally {
+      controller.current=null;
+      if(!closing.current)setSending(false);
+    }
+  }
+
+  const {step,kind,account,cooldown,assignment,photos}=draft;
+  const first=photos.start?.file;
+  const second=photos.end?.file;
+  if(storage==='loading') return <ConstructionFrame step={1} close={close}><p role="status">Открываем черновик…</p></ConstructionFrame>;
+  return <ConstructionFrame step={step} close={()=>{if(!sending)close();}} back={!sending&&step>1?()=>changeStep(step-1):undefined}>
+    <div className="draft-status" role="status">
+      <span>{storage==='unavailable'?'Память устройства недоступна. Оставьте форму открытой до отправки.':
+        storage==='saved'?'Черновик сохранён на устройстве':storage==='saving'?'Сохраняем на устройстве…':'Черновик сохраняется на устройстве'}</span>
+      {!online&&<strong>Нет сети</strong>}
+    </div>
     {step===1 && <>
       {report?.review_note && <Notice>{report.review_note}</Notice>}
       {report?.status==='revision'&&<RevisionFeedback id={report.id} version={report.version}/>}
       {!report&&assignments?.some(item=>!item.report_id)&&<label className="search-field">Назначенная стройка
-        <select value={assignment} onChange={event=>setAssignment(event.target.value)}><option value="">Без назначения</option>
+        <select value={assignment} onChange={event=>void update({assignment:event.target.value})}><option value="">Без назначения</option>
           {assignments.filter(item=>!item.report_id).map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
         </select>
       </label>}
       <div className="construction-types">
-        {(['high','medium'] as const).map(item=><button type="button" key={item} onClick={()=>setKind(item)}
+        {(['high','medium'] as const).map(item=><button type="button" key={item} onClick={()=>void update({kind:item})}
           aria-pressed={kind===item} className={kind===item?'selected':''}>
           <Crane/><strong>{kindLabels[item]} стройка</strong><span>Доход: {rub(data.rates[item].revenue)}</span><span>Премия: {rub(data.rates[item].premium)}</span>
         </button>)}
       </div>
-      <button type="button" className="construction-primary" onClick={()=>setStep(2)}>Далее <ArrowRight size={22}/></button>
+      <button type="button" className="construction-primary" onClick={()=>changeStep(2)}>Далее <ArrowRight size={22}/></button>
     </>}
     {step===2 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
       const entered = String(form.get('account')).trim();
       if (!entered || /^[_—–-]+$/u.test(entered)) throw new Error('Укажите игровой банковский счёт.');
-      setAccount(entered);setStep(3);
+      await update({account:entered,step:3});
     }}>
       <div className="construction-info"><Wallet size={19}/><span>Nick_Name: <strong>{data.actor.name}</strong></span></div>
-      <label>Игровой банковский счёт<input name="account" required maxLength={64} placeholder="Ваш игровой счёт" defaultValue={account}/></label>
+      <label>Игровой банковский счёт<input name="account" required maxLength={64} placeholder="Ваш игровой счёт" value={account} onChange={event=>void update({account:event.target.value})}/></label>
       {!report&&data.profile?.account&&<p className="construction-hint">Подставлен счёт из личного кабинета. Его можно изменить здесь или в профиле.</p>}
     </ActionForm>}
     {step===3 && <ActionForm valueClass="construction-primary" label="Далее" submit={async ()=>{
       if ((!first && !report) || (!second && !report?.has_end)) throw new Error('Добавьте оба скриншота.');
-      const selected = [first,second];
-      if (selected.some(file=>file?.size === 0)) throw new Error('Выберите скриншот с изображением.');
-      if (selected.some(file=>file && file.size>8*1024*1024)) throw new Error('Максимальный размер одного скриншота — 8 МБ.');
-      setStep(4);
+      changeStep(4);
     }}>
-      <p className="construction-hint">Загрузите оба скриншота за один раз.</p>
+      <p className="construction-hint">Добавьте оба скриншота. Они сохранятся на устройстве вместе с черновиком.</p>
+      {fileError&&<Notice>{fileError}</Notice>}
       <div className="construction-pickers">
-        <ScreenshotPicker existing={!!report} number={1} file={first} choose={file=>{setFirst(file);if(file)haptic('light');}}/>
-        <ScreenshotPicker existing={!!report?.has_end} number={2} file={second} choose={file=>{setSecond(file);if(file)haptic('light');}}/>
+        <ScreenshotPicker existing={!!report} number={1} file={first} choose={file=>chooseFile('start',file)}/>
+        <ScreenshotPicker existing={!!report?.has_end} number={2} file={second} choose={file=>chooseFile('end',file)}/>
       </div>
     </ActionForm>}
     {step===4 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
       const entered = String(form.get('cooldown')).trim().replace(/^(\d):/,'0$1:');
       if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(entered)) throw new Error('Укажите время в формате ЧЧ:ММ.');
-      setCooldown(entered);setStep(5);
+      await update({cooldown:entered,step:5});
     }}>
       <div className="construction-info"><Clock3 size={19}/><span>Часовой пояс компании: {data.company.timezone}.</span></div>
-      <label>Окончание КД<input name="cooldown" required maxLength={5} placeholder="ЧЧ:ММ" defaultValue={cooldown}/></label>
+      <label>Окончание КД<input name="cooldown" required maxLength={5} placeholder="ЧЧ:ММ" value={cooldown} onChange={event=>void update({cooldown:event.target.value})}/></label>
     </ActionForm>}
-    {step===5 && (report || (first && second)) && <ActionForm valueClass="construction-primary" label="Отправить в Telegram" submit={async ()=>{
-      const request=new AbortController();
-      controller.current=request;
-      const [start,end]=await Promise.allSettled([sendScreenshot('start',first,request.signal),sendScreenshot('end',second,request.signal)]);
-      if(start.status==='rejected') throw start.reason;
-      if(end.status==='rejected') throw end.reason;
-      await api(report ? '/reports/'+report.id+'/complete' : '/reports/complete','POST',{
-        requestId:requestId.current,kind,account,cooldown,startKey:start.value,endKey:end.value,
-        ...(report?{version:report.version}:assignment?{assignment}:{}),
-      },request.signal);
-      await refresh('Отчёт отправлен на проверку');close();
-    }}>
+    {step===5 && (report || (first && second)) && <ActionForm valueClass="construction-primary" label="Отправить в Telegram"
+      disabled={!online} submit={sendReport}>
+      {!online&&<p className="construction-hint">Как только связь вернётся, нажмите «Отправить в Telegram».</p>}
       <div className="construction-info"><FileCheck2 size={19}/><span>{kindLabels[kind]} стройка</span></div>
       <dl className="details construction-summary">
         <div><dt>Nick_Name</dt><dd>{data.actor.name}</dd></div>

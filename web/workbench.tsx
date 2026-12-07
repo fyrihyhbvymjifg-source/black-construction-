@@ -1,7 +1,8 @@
+import { SupportForm } from './support.js';
 import { useLoad } from './resources.js';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Trophy, UserRound, X } from 'lucide-react';
-import { api, dt, evidence, rub, type Dashboard, type Report } from './api.js';
+import { api, dt, evidence, rub, type Dashboard, type Report, type Transfer } from './api.js';
 import { ActionForm, Empty, Modal, Notice, Panel, ReportList } from './ui.js';
 export function CopyValue({value,label}:{value:string;label:string}) {
   const [message,setMessage]=useState('');
@@ -45,20 +46,47 @@ function TransferDialog({person,close,done}:{person:Balance;close:()=>void;done:
     </ActionForm>
   </Modal>;
 }
-export function TransferLookup({id,close,timezone}:{id:string;close:()=>void;timezone:string}) {
-  const {value,error}=useLoad<{nickname:string;account:string;amount:string;created_at:string;has_proof:boolean}>('/transfers/'+id);
+function TransferDispute({transfer,start}:{transfer:Transfer;start:()=>void}) {
+  if (transfer.dispute_id) return <small className="transfer-dispute-status">
+    {transfer.dispute_closed_at?'Обращение закрыто':'Обращение отправлено'} · #{transfer.dispute_id.slice(0,8).toUpperCase()}
+  </small>;
+  return <button type="button" className="secondary" onClick={start}>Не получил перевод</button>;
+}
+
+export function TransferLookup({id,close,timezone,canDispute,startDispute=false,onDispute}:{
+  id:string;close:()=>void;timezone:string;canDispute:boolean;startDispute?:boolean;onDispute:()=>void;
+}) {
+  const {value,error,reload}=useLoad<Transfer>('/transfers/'+encodeURIComponent(id));
   const [proof,setProof]=useState(false);
+  const [dispute,setDispute]=useState(startDispute);
+  const [submitted,setSubmitted]=useState(false);
   if(proof) return <Proof id={id} close={()=>setProof(false)}/>;
+  if(dispute&&canDispute&&value&&(!value.dispute_id||submitted)) return <SupportForm screen="payments" transfer={value} timezone={timezone}
+    close={()=>{setDispute(false);if(submitted)reload();}} onSubmitted={()=>{setSubmitted(true);onDispute();}}/>;
   return <Modal title="Перевод" close={close}>{error&&<Notice>{error}</Notice>}{value&&<>
     <dl className="details"><div><dt>Заместитель</dt><dd>{value.nickname}</dd></div><div><dt>Перевод</dt><dd>{rub(value.amount)}</dd></div>
       <div><dt>Счёт</dt><dd>{value.account}</dd></div><div><dt>Записан</dt><dd>{dt(value.created_at,timezone)}</dd></div></dl>
-    {value.has_proof&&<button className="secondary" onClick={()=>setProof(true)}>Открыть скриншот перевода</button>}
+    <div className="transfer-actions">
+      {value.has_proof&&<button className="secondary" onClick={()=>setProof(true)}>Открыть скриншот перевода</button>}
+      {canDispute&&<TransferDispute transfer={value} start={()=>setDispute(true)}/>}
+    </div>
   </>}</Modal>;
 }
-export function TransferHistory({timezone}:{timezone:string}) {
-  const {value,error}=useLoad<{id:string;amount:string;account:string;nickname:string;created_at:string;has_proof:boolean}[]>('/transfers');
+export function TransferHistory({timezone,canDispute,updated}:{timezone:string;canDispute:boolean;updated:string}) {
+  const {value,error,reload}=useLoad<Transfer[]>('/transfers',updated);
   const [proof,setProof]=useState<string>();
-  return <Panel title="История переводов" subtitle="Последние 100 записей"><>{error&&<Notice>{error}</Notice>}{!value?.length&&<Empty title="Переводов пока нет"/>}{value?.map(row=><div className="list-row" key={row.id}><span className="row-label"><strong>{row.nickname} · {rub(row.amount)}</strong><small>{dt(row.created_at,timezone)} · счёт {row.account}</small></span>{row.has_proof&&<button className="secondary" onClick={()=>setProof(row.id)}>Скрин</button>}</div>)}{proof&&<Proof id={proof} close={()=>setProof(undefined)}/>}</></Panel>;
+  const [dispute,setDispute]=useState<Transfer>();
+  return <Panel title="История переводов" subtitle="Последние 100 записей">
+    {error&&<Notice>{error}</Notice>}{value?.length===0&&<Empty title="Переводов пока нет"/>}
+    {value?.map(row=><div className="list-row transfer-row" key={row.id}><span className="row-label">
+      <strong>{row.nickname} · {rub(row.amount)}</strong><small>{dt(row.created_at,timezone)} · счёт {row.account}</small>
+    </span><div className="transfer-actions">
+      {row.has_proof&&<button className="secondary" onClick={()=>setProof(row.id)}>Скрин</button>}
+      {canDispute&&<TransferDispute transfer={row} start={()=>setDispute(row)}/>}
+    </div></div>)}
+    {proof&&<Proof id={proof} close={()=>setProof(undefined)}/>}
+    {dispute&&<SupportForm screen="payments" transfer={dispute} timezone={timezone} close={()=>setDispute(undefined)} onSubmitted={reload}/>}
+  </Panel>;
 }
 export function Bonuses({timezone}:{timezone:string}) {
   const {value,error}=useLoad<{id:string;amount:string;note:string;nickname:string;created_at:string;paid_at:string|null}[]>('/bonuses');

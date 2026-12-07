@@ -81,7 +81,7 @@ export function Payments({ data, select, refresh, page, setPage }: {data:Dashboa
         await refresh(payment.authorized_at?'Выплата подтверждена':'Выплата разрешена');setPayment(null);
       }}>{payment.authorized_at && <label className="checkbox"><input type="checkbox" required/> Деньги переведены заместителю в игре</label>}</ActionForm>
     </Modal>}
-  </Panel><Bonuses timezone={data.company.timezone}/><TransferHistory key={data.serverTime} timezone={data.company.timezone}/></>;
+  </Panel><Bonuses timezone={data.company.timezone}/><TransferHistory updated={data.serverTime} timezone={data.company.timezone} canDispute={!owner}/></>;
 }
 
 function useResource<T>(path: string) {

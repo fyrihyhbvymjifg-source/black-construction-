@@ -18,6 +18,8 @@ export type Deputy = {
   telegram_id: string; nickname: string; blocked: boolean; weekly_norm: number;
   approved: number; week: number; warnings: Warning[]; leaves: Leave[];
 };
+export type TransferContext = {id:string;amount:string;account:string;created_at:string;has_proof:boolean};
+export type Transfer = TransferContext & {nickname:string;dispute_id:string|null;dispute_closed_at:string|null};
 export type ContestSettings = {
   title:string; intro:string; days:number; budget:number; prizes:[number,number,number];
 };
