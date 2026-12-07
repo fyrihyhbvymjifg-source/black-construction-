@@ -36,6 +36,7 @@ function TransferDialog({person,close,done}:{person:Balance;close:()=>void;done:
     <ActionForm label="Записать фактический перевод" submit={async form=>{
       if(!selected.length)throw new Error('Выберите отчёты.');if(accounts.length!==1)throw new Error('Выберите отчёты с одним банковским счётом.');
       form.set('requestId',requestId.current);form.set('deputy',person.telegram_id);form.set('ids',selected.join(','));form.set('amount',amount||String(debt));form.set('confirmed','true');
+      if(form.has('allowDuplicate'))form.set('allowDuplicate','true');
       const file=form.get('proof');if(file instanceof File&&!file.size)form.delete('proof');await api('/transfers','POST',form);await done();
     }}>
       <p className="muted">Выберите до 100 одобренных отчётов. Можно записать часть долга. Перевод в игре выполняете вы.</p>
@@ -45,13 +46,32 @@ function TransferDialog({person,close,done}:{person:Balance;close:()=>void;done:
       <CopyValue value={amount||String(debt)} label="Копировать сумму"/>
       <label>Скриншот перевода (необязательно)<input name="proof" type="file" accept="image/png,image/jpeg,image/webp"/></label>
       <label className="checkbox"><input required type="checkbox"/> Я уже перевёл указанную сумму в игре</label>
+      <label className="checkbox"><input type="checkbox" name="allowDuplicate"/> Подтверждаю повтор, если на этот счёт недавно уже записали такую сумму</label>
     </ActionForm>
   </Modal>;
+}
+export function TransferLookup({id,close,timezone}:{id:string;close:()=>void;timezone:string}) {
+  const {value,error}=useLoad<{nickname:string;account:string;amount:string;created_at:string;has_proof:boolean}>('/transfers/'+id);
+  const [proof,setProof]=useState(false);
+  if(proof) return <Proof id={id} close={()=>setProof(false)}/>;
+  return <Modal title="Перевод" close={close}>{error&&<Notice>{error}</Notice>}{value&&<>
+    <dl className="details"><div><dt>Заместитель</dt><dd>{value.nickname}</dd></div><div><dt>Перевод</dt><dd>{rub(value.amount)}</dd></div>
+      <div><dt>Счёт</dt><dd>{value.account}</dd></div><div><dt>Записан</dt><dd>{dt(value.created_at,timezone)}</dd></div></dl>
+    {value.has_proof&&<button className="secondary" onClick={()=>setProof(true)}>Открыть скриншот перевода</button>}
+  </>}</Modal>;
 }
 export function TransferHistory({timezone}:{timezone:string}) {
   const {value,error}=useLoad<{id:string;amount:string;account:string;nickname:string;created_at:string;has_proof:boolean}[]>('/transfers');
   const [proof,setProof]=useState<string>();
   return <Panel title="История переводов" subtitle="Последние 100 записей"><>{error&&<Notice>{error}</Notice>}{!value?.length&&<Empty title="Переводов пока нет"/>}{value?.map(row=><div className="list-row" key={row.id}><span className="row-label"><strong>{row.nickname} · {rub(row.amount)}</strong><small>{dt(row.created_at,timezone)} · счёт {row.account}</small></span>{row.has_proof&&<button className="secondary" onClick={()=>setProof(row.id)}>Скрин</button>}</div>)}{proof&&<Proof id={proof} close={()=>setProof(undefined)}/>}</></Panel>;
+}
+export function Bonuses({timezone}:{timezone:string}) {
+  const {value,error}=useLoad<{id:string;amount:string;note:string;nickname:string;created_at:string;paid_at:string|null}[]>('/bonuses');
+  if(!error&&!value?.length) return null;
+  return <Panel title="Разовые бонусы">{error&&<Notice>{error}</Notice>}
+    {value?.map(row=><article className="list-row" key={row.id}><span className="row-label"><strong>{row.nickname} · {rub(row.amount)}</strong>
+      <small>{row.note} · {dt(row.created_at,timezone)}</small></span><strong>{row.paid_at?'Переведён':'К выплате'}</strong></article>)}
+  </Panel>;
 }
 function Proof({id,close}:{id:string;close:()=>void}) {
   const [url,setUrl]=useState(''),[error,setError]=useState('');
@@ -63,11 +83,17 @@ export function ProfilePage({data,refresh}:{data:Dashboard;refresh:(message?:str
   if(!profile)return null;
   return <><Panel title={data.actor.name} subtitle="Личный кабинет заместителя" action={<UserRound/>}>
     <dl className="details"><div><dt>Telegram ID</dt><dd>{data.actor.id}</dd></div><div><dt>Норма недели</dt><dd>{profile.week} / {profile.weekly_norm}</dd></div></dl>
+    {profile.trial_until&&<p className="muted">Испытательный срок до {profile.trial_until.slice(0,10)} · {profile.trial_done??0} из {profile.trial_goal} строек</p>}
     <div className="progress"><span className="blue-fill" style={{width:Math.min(100,profile.week/Math.max(1,profile.weekly_norm)*100)+'%'}}/></div>
     <ActionForm submit={async form=>{await api('/profile','PATCH',{account:String(form.get('account')),remindCooldown:form.has('remind')});await refresh('Профиль сохранён');}}>
       <label>Сохранённый игровой счёт<input name="account" defaultValue={profile.account} maxLength={64}/></label>
+      <p className="muted">Счёт подставляется в новые отчёты. Номер в уже отправленных отчётах сохраняется.</p>
       <label className="checkbox"><input name="remind" type="checkbox" defaultChecked={profile.remind_cooldown}/> Напоминать об окончании КД в личном чате</label>
       <p className="muted">Часовой пояс: {data.company.timezone}. Время, которое уже прошло, относится к следующему дню. При спящем сервере уведомление может задержаться.</p>
+    </ActionForm>
+  </Panel><Panel title="Доступность" subtitle="Укажите, в какие дни и часы можете брать стройки">
+    <ActionForm label="Сохранить график" submit={async form=>{await api('/availability','PUT',{availability:String(form.get('availability'))});await refresh('График сохранён');}}>
+      <label>Дни и время<textarea name="availability" maxLength={250} defaultValue={profile.availability}/></label>
     </ActionForm>
   </Panel><Panel title="Предупреждения">{profile.warnings.length?profile.warnings.map(w=><div className="history-item" key={w.id}>{w.reason}<small> · {dt(w.created_at,data.company.timezone)}</small></div>):<Empty title="Нет предупреждений"/>}</Panel></>;
 }
@@ -77,10 +103,15 @@ export function Ranking() {
   return <Panel title="Рейтинг заместителей" subtitle="По одобренным стройкам" action={<Trophy/>}><div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} onClick={()=>setDays(n)}>{n} дн.</button>)}</div><label className="ranking-sort">Сортировать<select value={sort} onChange={e=>setSort(e.target.value)}><option value="count">По стройкам</option><option value="profit">По прибыли компании</option></select></label>{error&&<Notice>{error}</Notice>}{value?.slice().sort((a,b)=>Number(b[sort as 'count'|'profit'])-Number(a[sort as 'count'|'profit'])).map((r,i)=><div className="list-row" key={r.telegram_id}><span className="rank">{i+1}</span><span className="row-label"><strong>{r.nickname}</strong><small>{r.count} строек</small></span><strong>{rub(r.profit)}</strong></div>)}</Panel>;
 }
 export function Applications() {
-  const {value,error,reload}=useLoad<{id:string;telegram_id:string;nickname:string;experience:string;availability:string;status:string}[]>('/owner/applications');
+  const {value,error,reload}=useLoad<{id:string;telegram_id:string;nickname:string;experience:string;availability:string;status:string;owner_note:string;answers:{question:string;answer:string}[]}[]>('/owner/applications');
   const [chosen,setChosen]=useState<string>();const row=value?.find(r=>r.id===chosen);
   return <Panel title="Заявки на заместителя" subtitle="Кандидат заполняет анкету через /start в боте">{error&&<Notice>{error}</Notice>}{value?.filter(r=>r.status==='pending').map(r=><button className="list-row" key={r.id} onClick={()=>setChosen(r.id)}><span className="row-label"><strong>{r.nickname}</strong><small>{r.availability}</small></span><span>Рассмотреть →</span></button>)}{value&&!value.some(r=>r.status==='pending')&&<Empty title="Новых заявок нет"/>}
-    {row&&<Modal title={'Заявка · '+row.nickname} close={()=>setChosen(undefined)}><p className="report-note">Опыт: {row.experience}</p><p className="report-note">Активность: {row.availability}</p><p className="muted">Telegram ID: {row.telegram_id}</p><ActionForm label="Сохранить решение" submit={async form=>{await api('/owner/applications/'+row.id,'POST',{accept:form.get('decision')==='yes'});reload();setChosen(undefined);}}><label>Решение<select name="decision"><option value="yes">Принять в команду</option><option value="no">Отклонить заявку</option></select></label></ActionForm></Modal>}
+    {row&&<Modal title={'Заявка · '+row.nickname} close={()=>setChosen(undefined)}><p className="report-note">Опыт: {row.experience}</p><p className="report-note">Активность: {row.availability}</p><p className="muted">Telegram ID: {row.telegram_id}</p>
+      {row.answers?.map((item,index)=><p key={index} className="report-note"><strong>{item.question}</strong> {item.answer}</p>)}
+      <ActionForm label="Сохранить заметку" submit={async form=>{await api('/owner/applications/'+row.id+'/note','PUT',{note:String(form.get('note'))});reload();}}>
+        <label>Личная заметка о кандидате<textarea name="note" maxLength={1000} defaultValue={row.owner_note}/></label>
+      </ActionForm>
+      <ActionForm label="Сохранить решение" submit={async form=>{await api('/owner/applications/'+row.id,'POST',{accept:form.get('decision')==='yes'});reload();setChosen(undefined);}}><label>Решение<select name="decision"><option value="yes">Принять в команду</option><option value="no">Отклонить заявку</option></select></label></ActionForm></Modal>}
   </Panel>;
 }
 type Day={day:string;count:number;approved:number;profit:string;premium:string};

@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { Problem } from './auth.js';
-import { actorFor, completedReport, cooldownPattern, enqueue, rates, transaction, type Kind, type TelegramPhoto } from './domain.js';
+import { actorFor, company, completedReport, cooldownPattern, enqueue, transaction, type Kind, type TelegramPhoto } from './domain.js';
+import { effectiveRates } from './rates.js';
+import { operationSettings } from './operations.js';
 import { decideApplication } from './features.js';
 import type { TelegramCall, Update } from './bot.js';
 
-type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string};
+type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string;questions?:string[];answers?:string[];standardQuestions?:boolean};
 const keyboard=(buttons:{text:string;callback_data:string}[][])=>({inline_keyboard:buttons});
+const premium=(amount:number)=>amount.toLocaleString('ru-RU').replaceAll('\u00a0',' ')+' ₽';
 export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:Update):Promise<boolean> {
   const cb=update.callback_query, msg=update.message;
   const user=cb?.from.id ?? msg?.from?.id;
@@ -19,10 +22,11 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
   const reportStart=['/отчет','/report'].includes(cmd) || (cmd==='/start' && text.endsWith(' report')) || action==='report:new';
   if(['/help','/помощь'].includes(cmd) || action.startsWith('guide:')) {
     if(cb)await send('answerCallbackQuery',{callback_query_id:cb.id});
+    const rates=await effectiveRates(pool);
     const guides:Record<string,string>={
       how:'Как начать\n\n1. Подайте заявку: игровой ник, опыт и доступное время.\n2. Дождитесь решения владельца — уведомление придёт сюда.\n3. После принятия откройте /start: появятся кабинет и подача отчёта.\n\nСамостоятельно выбрать роль нельзя.',
       report:'Как подать отчёт\n\nПосле завершения стройки отправьте /отчёт. Выберите тип, укажите свой игровой счёт и время окончания КД, приложите два разных скриншота — начала и завершения. Проверьте форму и нажмите «Отправить».\n\nМожно также отправить альбом с формой в тему «Отчёты». До проверки данные можно исправить в Mini App. /отмена — закрыть текущую форму.',
-      pay:'Премии заместителям\n\nВысокая стройка — 450 000 ₽.\nСредняя стройка — 250 000 ₽.\n\nПремия начисляется только после одобрения. Перевод в игре подтверждается отдельно. Долг и историю выплат можно посмотреть в кабинете. Аренду оплачивает владелец, из вашей премии она не вычитается.',
+      pay:`Премии заместителям\n\nВысокая стройка — ${premium(rates.high.premium)}.\nСредняя стройка — ${premium(rates.medium.premium)}.\n\nПремия начисляется только после одобрения. Перевод в игре подтверждается отдельно. Долг и историю выплат можно посмотреть в кабинете. Аренду оплачивает владелец, из вашей премии она не вычитается.`,
       home:'🏗 Строительная компания Kristvave\n\nЗдесь можно вступить в команду, подать отчёт и проверить выплаты. Начните с заявки, если вы ещё не заместитель. /start — вернуться в главное меню.',
     };
     let answer=guides[action.slice(6)]??guides.report;
@@ -67,7 +71,8 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
         if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда. Пока можешь прочитать /help — как подавать отчёты и получать выплаты.');return;}
         if(unknownStart) {await say('🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',[[{text:'Подать заявку на заместителя',callback_data:'apply'}],[{text:'Как это работает',callback_data:'guide:how'},{text:'Премии и выплаты',callback_data:'guide:pay'}],[{text:'Как подать отчёт',callback_data:'guide:report'}]]);return;}
         if(actor) {await say('У тебя уже есть доступ. Нажми /start.');return;}
-        await save('application','nickname',{});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;
+        const {questions,standardApplicationQuestions}=operationSettings.parse((await company(db)).operations);
+        await save('application','nickname',{questions,answers:[],standardQuestions:standardApplicationQuestions});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;
       }
       if(action==='flow:cancel' || cmd==='/отмена' || cmd==='/cancel') {await end();await say('Форма закрыта. /start — меню.');return;}
       if(reportStart) {
@@ -75,19 +80,52 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
         if(current.role!=='deputy') throw new Problem(403,'Отчёт подаёт заместитель.');
         const profile=(await db.query('SELECT account FROM deputies WHERE telegram_id=$1',[current.id])).rows[0];
         await save('report','kind',{requestId:randomUUID(),account:profile.account,photos:[]});
-        await say('📝 Новый отчёт\nВыбери тип завершённой стройки.',[[{text:'Высокая · премия 450 000 ₽',callback_data:'flow:high'}],[{text:'Средняя · премия 250 000 ₽',callback_data:'flow:medium'}],[{text:'Отмена',callback_data:'flow:cancel'}]]);return;
+        const rates=await effectiveRates(db);
+        await say('📝 Новый отчёт\nВыбери тип завершённой стройки.',[[{text:'Высокая · премия '+premium(rates.high.premium),callback_data:'flow:high'}],[{text:'Средняя · премия '+premium(rates.medium.premium),callback_data:'flow:medium'}],[{text:'Отмена',callback_data:'flow:cancel'}]]);return;
       }
       const current=(await db.query("SELECT * FROM chat_sessions WHERE telegram_id=$1 AND updated_at>now()-interval '24 hours' FOR UPDATE",[String(user)])).rows[0];
       if(!current) {await say('Форма устарела. Начни заново: /start или /отчёт.');return;}
       const d=current.data as Draft;
       const valid=(value:string,max:number)=>value.length>0&&value.length<=max&&!value.startsWith('/');
       if(current.flow==='application') {
-        if(current.step==='nickname') {if(!valid(text,40)) throw new Problem(400,'Напиши игровой ник: от 1 до 40 символов.');d.nickname=text;await save('application','experience',d);await say('Расскажи о своём опыте в строительных компаниях (до 500 символов).');}
+        const confirm=async()=>{
+          await save('application','confirm',d);
+          const extras=d.questions?.map((q,i)=>q+' — '+d.answers?.[i]).join('\n')??'';
+          await say(`Проверь заявку\nНик: ${d.nickname}\nОпыт: ${d.experience}\nАктивность: ${d.availability}${extras?'\n'+extras:''}`,
+            [[{text:'Отправить владельцу',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'apply'}]]);
+        };
+        const extra=async(question:string)=>{
+          await save('application','extra',d);
+          await say(question.startsWith('?')?question.slice(1).trim():question,
+            question.startsWith('?')?[[{text:'Пропустить',callback_data:'flow:skip'}]]:undefined);
+        };
+        if(current.step==='nickname') {
+          if(!valid(text,40)) throw new Problem(400,'Напиши игровой ник: от 1 до 40 символов.');
+          d.nickname=text;
+          if(d.standardQuestions!==false) {await save('application','experience',d);await say('Расскажи о своём опыте в строительных компаниях (до 500 символов).');}
+          else if(d.questions?.length) await extra(d.questions[0]);
+          else await confirm();
+        }
         else if(current.step==='experience') {if(!valid(text,500)) throw new Problem(400,'Напиши об опыте: от 1 до 500 символов.');d.experience=text;await save('application','availability',d);await say('Когда обычно играешь и сколько строек готов делать за неделю? (до 200 символов)');}
-        else if(current.step==='availability') {if(!valid(text,200)) throw new Problem(400,'Напиши доступное время и активность, до 200 символов.');d.availability=text;await save('application','confirm',d);await say(`Проверь заявку\nНик: ${d.nickname}\nОпыт: ${d.experience}\nАктивность: ${d.availability}`,[[{text:'Отправить владельцу',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'apply'}]]);}
+        else if(current.step==='availability') {
+          if(!valid(text,200)) throw new Problem(400,'Напиши доступное время и активность, до 200 символов.');
+          d.availability=text;
+          if(d.questions?.length) await extra(d.questions[0]);
+          else await confirm();
+        } else if(current.step==='extra') {
+          d.answers??=[];
+          const skip=action==='flow:skip' && d.questions?.[d.answers.length]?.startsWith('?');
+          if(!skip&&!valid(text,250)) throw new Problem(400,'Введите ответ до 250 символов.');
+          d.answers.push(skip?'Пропущено':text);
+          const next=d.questions?.[d.answers.length];
+          if(next) await extra(next);
+          else await confirm();
+        }
         else if(current.step==='confirm' && action==='flow:confirm') {
           const id=randomUUID();
-          await db.query('INSERT INTO applications(id,telegram_id,nickname,experience,availability) VALUES($1,$2,$3,$4,$5)',[id,String(user),d.nickname,d.experience,d.availability]);
+          await db.query('INSERT INTO applications(id,telegram_id,nickname,experience,availability,answers) VALUES($1,$2,$3,$4,$5,$6)',
+            [id,String(user),d.nickname,d.experience??'',d.availability??'',
+              JSON.stringify(d.questions?.map((question,i)=>({question:question.replace(/^\?\s*/,''),answer:d.answers?.[i]}))??[])]);
           await enqueue(db,'application:'+id,'application',{id,owner});await end();await say('Заявка отправлена владельцу. Решение придёт в этот чат.');
         } else await say('Используй кнопки под заявкой.');
         return;
@@ -111,7 +149,8 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
         d.photos.push({fileId:photo.file_id,uniqueId:photo.file_unique_id});
         if(d.photos.length<2) {await save('report','photos',d);await say('Первый скриншот получен. Теперь второй.');return;}
         await save('report','confirm',d);
-        await say(`Проверь отчёт\nНик: ${member.name}\nСчёт: ${d.account}\nСтройка: ${rates[d.kind!].label}\nПремия после одобрения: ${rates[d.kind!].premium.toLocaleString('ru-RU')} ₽\nОкончание КД: ${d.cooldown}\nСкриншотов: 2`,[[{text:'Отправить отчёт',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'report:new'},{text:'Отмена',callback_data:'flow:cancel'}]]);
+        const rate=(await effectiveRates(db))[d.kind!];
+        await say(`Проверь отчёт\nНик: ${member.name}\nСчёт: ${d.account}\nСтройка: ${rate.label}\nПремия после одобрения: ${premium(rate.premium)}\nОкончание КД: ${d.cooldown}\nСкриншотов: 2`,[[{text:'Отправить отчёт',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'report:new'},{text:'Отмена',callback_data:'flow:cancel'}]]);
       } else if(current.step==='confirm' && action==='flow:confirm') {
         const id=await completedReport(db,member,{requestId:d.requestId!,kind:d.kind!,account:d.account!,cooldown:d.cooldown!},async()=>[d.photos![0],d.photos![1]]);
         await end();await say(`✅ Отчёт #${id.slice(0,8).toUpperCase()} отправлен на проверку. Премия будет начислена после одобрения.\n/start — кабинет`);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {setup,owner,deputy,other,form} from './helpers.js';
+import { botConfig,setup,owner,deputy,other,form} from './helpers.js';
 import {handleUpdate,deliverNext,scheduleStats,type TelegramCall} from '../server/bot.js';
 import {migrate} from '../server/domain.js';
 
@@ -15,7 +15,7 @@ test('Заявки, чат-отчёт, исправление, частичны�
   const message=(id:number,text:string)=>handleUpdate(pool,send,config,{update_id:update++,message:{from:{id},chat:{id,type:'private'},text}});
   const button=(id:number,data:string)=>handleUpdate(pool,send,config,{update_id:update++,callback_query:{id:'q'+update,from:{id},data,message:{chat:{id,type:'private'},message_id:update}}});
   const expect=async(path:string,who=owner,method='GET',body?:object,status=200)=>{const r=await call(path,who,method,body);const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));return data;};
-  const drain=async()=>{for(let i=0;i<100&&await deliverNext(pool,send);i++){};};
+  const drain=async()=>{for(let i=0;i<100&&await deliverNext(pool,send,botConfig);i++){};};
   await t.test('неизвестный пользователь подаёт анкету, только владелец принимает',async()=>{
     await message(deputy,'/start');assert.match(sent.at(-1)!.payload.text,/Хочешь стать заместителем/);
     await button(deputy,'apply');await message(deputy,'New_Builder');await message(deputy,'Строю средние и высокие');await message(deputy,'Вечером, 10 строек в неделю');await button(deputy,'flow:confirm');

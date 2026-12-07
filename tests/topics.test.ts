@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {setup,owner,deputy} from './helpers.js';
+import { botConfig,setup,owner,deputy} from './helpers.js';
 import {ensureTopics} from '../server/topics.js';
 import {deliverNext,handleUpdate,TelegramError,type TelegramCall} from '../server/bot.js';
 
@@ -13,15 +13,15 @@ test('Темы создаются один раз, сводки не уходя�
   assert.equal(calls.filter(c=>c.method==='createForumTopic').length,2);
   const settings=(await pool.query('SELECT * FROM company')).rows[0];assert.equal(settings.reports_topic,3);assert.ok(settings.payments_topic>1);assert.ok(settings.stats_topic>1);
   await pool.query(`INSERT INTO outbox(event_key,kind,data) VALUES('teststats','stats',$1)`,[{day:'2026-12-07',days:1,timezone:'Europe/Moscow'}]);
-  await deliverNext(pool,send);
+  await deliverNext(pool,send,botConfig);
   const summary=calls.find(c=>c.method==='sendMessage');assert.equal(summary?.payload.message_thread_id,settings.stats_topic);assert.match(summary?.payload.text,/Аренда: 0.*Чистая прибыль: 0/s);
   await pool.query('UPDATE company SET stats_topic=NULL');
   await pool.query(`INSERT INTO outbox(event_key,kind,data) VALUES('failedstats','stats',$1)`,[{day:'2026-12-08',days:1,timezone:'Europe/Moscow'}]);
   const fail:TelegramCall=async(method,payload)=>{if(method==='createForumTopic')throw new TelegramError(403);return send(method,payload);};
-  const before=calls.filter(c=>c.method==='sendMessage').length;await deliverNext(pool,fail);
+  const before=calls.filter(c=>c.method==='sendMessage').length;await deliverNext(pool,fail,botConfig);
   assert.equal(calls.filter(c=>c.method==='sendMessage').length,before);
   assert.equal((await pool.query("SELECT delivered_at FROM outbox WHERE event_key='failedstats'")).rows[0].delivered_at,null);
-  await ensureTopics(pool,send);await pool.query("UPDATE outbox SET available_at=now() WHERE event_key='failedstats'");await deliverNext(pool,send);
+  await ensureTopics(pool,send);await pool.query("UPDATE outbox SET available_at=now() WHERE event_key='failedstats'");await deliverNext(pool,send,botConfig);
   assert.ok(calls.filter(c=>c.method==='sendMessage').every(c=>c.payload.message_thread_id>1));
   const denied=await app.call('/owner/topics',deputy,'POST',{});assert.equal(denied.status,403);
 });

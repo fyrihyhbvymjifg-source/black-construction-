@@ -2,13 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { Problem } from './auth.js';
 import { schema } from './schema.js';
+import { operationsSchema } from './operations-schema.js';
+import { perceptualHash, saveReportRevision } from './report-tools.js';
+import { effectiveRates, type Kind } from './rates.js';
 
-export const rates = {
-  high: { label: 'Высокая', revenue: 1_000_000, rent: 150_000, premium: 450_000 },
-  medium: { label: 'Средняя', revenue: 500_000, rent: 100_000, premium: 250_000 },
-} as const;
-export type Kind = keyof typeof rates;
-export type Actor = { id: string; name: string; role: 'owner' | 'deputy' };
+export { rates, type Kind } from './rates.js';
+export type Actor = { id: string; name: string; role: 'owner' | 'deputy'; reviewer?:boolean };
 
 export async function transaction<T>(pool: Pool, action: (db: PoolClient) => Promise<T>) {
   const db = await pool.connect();
@@ -27,16 +26,17 @@ export function migrate(pool: Pool) {
   return transaction(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(12800301)');
     await db.query(schema);
+    await db.query(operationsSchema);
   });
 }
 
 export async function actorFor(db: Pool | PoolClient, identity: { id: string; name: string }, owner: string, lock = false): Promise<Actor> {
   if (identity.id === owner) return { ...identity, role: 'owner' };
-  const deputy = (await db.query('SELECT nickname,blocked,removed_at FROM deputies WHERE telegram_id=$1' + (lock ? ' FOR UPDATE' : ''), [identity.id])).rows[0];
+  const deputy = (await db.query('SELECT nickname,blocked,removed_at,reviewer FROM deputies WHERE telegram_id=$1' + (lock ? ' FOR UPDATE' : ''), [identity.id])).rows[0];
   if (!deputy || deputy.blocked || deputy.removed_at) {
     throw new Problem(403, deputy ? 'Доступ заблокирован владельцем.' : 'Владелец ещё не добавил ваш Telegram ID.');
   }
-  return { id: identity.id, name: deputy.nickname, role: 'deputy' };
+  return { id: identity.id, name: deputy.nickname, role: 'deputy', ...(deputy.reviewer?{reviewer:true}:{}) };
 }
 
 export function requireRole(actor: Actor, role: Actor['role']) {
@@ -70,18 +70,18 @@ async function evidence(db: PoolClient, id: string, stage: 'start' | 'end', imag
   const current = (await db.query('SELECT sha256 FROM evidence WHERE report_id=$1 AND stage=$2', [id,stage])).rows[0];
   if (current?.sha256 === hash) return;
   const fileId = await store(stage, image);
-  await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id) VALUES($1,$2,$3,$4,$5)
+  await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id,visual_hash) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(report_id,stage) DO UPDATE SET mime=excluded.mime, sha256=excluded.sha256, bytes=NULL,
-    telegram_file_id=excluded.telegram_file_id`, [id, stage, image.mime, hash, fileId]);
+    telegram_file_id=excluded.telegram_file_id,visual_hash=excluded.visual_hash`, [id, stage, image.mime, hash, fileId,await perceptualHash(image.bytes)]);
 }
 
 export type TelegramPhoto = { fileId: string; uniqueId: string };
-export type SubmittedPhoto = TelegramPhoto & { uploadHash?: string };
+export type SubmittedPhoto = TelegramPhoto & { uploadHash?: string; visualHash?:string };
 export const cooldownPattern = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 export async function completedReport(db: PoolClient, actor: Actor, data: {
-  requestId: string; kind: Kind; account: string; cooldown: string;
-}, getPhotos: () => Promise<[SubmittedPhoto,SubmittedPhoto]>, origin?: {
+  requestId: string; kind: Kind; account: string; cooldown: string; assignment?:string;
+}, getPhotos: () => Promise<[SubmittedPhoto | undefined, SubmittedPhoto | undefined]>, origin?: {
   sourceChat: string; sourceTopic: number; sourceMessage: number;
 }, previous?: { id: string; version: number }) {
   requireRole(actor, 'deputy');
@@ -97,6 +97,7 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
     }
     id = previous.id;
     version = row.version+1;
+    await saveReportRevision(db,id);
     await db.query(`UPDATE reports SET kind=$2,account=$3,cooldown=$4,status='submitted',
       ended_at=coalesce(ended_at,now()),submitted_at=now(),version=$5,review_note='' WHERE id=$1`,
     [id,data.kind,data.account,data.cooldown,version]);
@@ -111,9 +112,17 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
     await db.query(`INSERT INTO reports(id,request_id,deputy_id,kind,status,account,cooldown,ended_at,submitted_at,version)
       VALUES($1,$2,$3,$4,'submitted',$5,$6,now(),now(),1)`, [id,data.requestId,actor.id,data.kind,data.account,data.cooldown]);
   }
+  if(data.assignment && !previous) {
+    const assigned=await db.query('UPDATE work_assignments SET report_id=$3 WHERE id=$1 AND deputy_id=$2 AND report_id IS NULL',[data.assignment,actor.id,id]);
+    if(!assigned.rowCount) throw new Problem(409,'Стройка уже передана или отчёт по ней принят.');
+  }
   const [first,second] = await getPhotos();
-  if(previous) await db.query('DELETE FROM evidence WHERE report_id=$1',[id]);
   for (const [stage,photo] of [['start',first],['end',second]] as const) {
+    if (!photo) {
+      const saved = previous && await db.query('SELECT 1 FROM evidence WHERE report_id=$1 AND stage=$2', [id,stage]);
+      if (!saved || !saved.rowCount) throw new Problem(400, 'Добавьте оба скриншота.');
+      continue;
+    }
     const hash = createHash('sha256').update('telegram-photo:' + photo.uniqueId).digest('hex');
     const fingerprints = [...new Set([hash, photo.uploadHash ?? hash])];
     for (const key of fingerprints) {
@@ -123,10 +132,14 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
       [key,id,stage]);
       if (!result.rowCount) throw new Problem(409, 'Этот скриншот уже использован.');
     }
-    await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id)
-      VALUES($1,$2,'image/jpeg',$3,$4)`, [id,stage,hash,photo.fileId]);
+    await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id,visual_hash)
+      VALUES($1,$2,'image/jpeg',$3,$4,$5)
+      ON CONFLICT(report_id,stage) DO UPDATE SET mime=excluded.mime, sha256=excluded.sha256,
+        bytes=NULL, telegram_file_id=excluded.telegram_file_id,visual_hash=excluded.visual_hash`, [id,stage,hash,photo.fileId,photo.visualHash]);
   }
+  await saveReportRevision(db,id);
   await db.query('UPDATE deputies SET account=$2 WHERE telegram_id=$1',[actor.id,data.account]);
+  await db.query('UPDATE reports SET first_submitted_at=coalesce(first_submitted_at,clock_timestamp()) WHERE id=$1',[id]);
   if (origin) await db.query('UPDATE reports SET source_chat=$2,source_message=$3 WHERE id=$1',[id,origin.sourceChat,origin.sourceMessage]);
   await db.query(`INSERT INTO cooldown_reminders(report_id,deputy_id,due_at)
     SELECT $1,d.telegram_id, ((now() AT TIME ZONE c.timezone)::date + $2::time +
@@ -134,6 +147,7 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
     FROM deputies d CROSS JOIN company c WHERE d.telegram_id=$3 AND d.remind_cooldown
     ON CONFLICT(report_id) DO UPDATE SET due_at=excluded.due_at,delivered_at=NULL`,[id,data.cooldown,actor.id]);
   await enqueue(db, `report:${id}:${version}`, 'report', { id, version, ...origin });
+  await enqueue(db, `review-alert:${id}:${version}`, 'review_alert', { id, version });
   await audit(db, actor.id, 'Отчёт отправлен', { report: id });
   return id;
 }
@@ -177,32 +191,53 @@ export async function submit(db: PoolClient, actor: Actor, id: string, data: { v
     throw new Problem(409, 'Отчёт уже изменился. Обновите страницу.');
   }
   if (row.status === 'active' && !end) throw new Problem(400, 'Добавьте скриншот завершения.');
+  await saveReportRevision(db,id);
   if (row.status === 'revision' && start) await evidence(db, id, 'start', start, store);
   if (end) await evidence(db, id, 'end', end, store);
   await db.query(`UPDATE reports SET status='submitted', ended_at=coalesce(ended_at,now()),
-    submitted_at=now(), balance_after=$2, comment=$3, review_note='', version=version+1 WHERE id=$1`,
+    submitted_at=now(), first_submitted_at=coalesce(first_submitted_at,clock_timestamp()),
+    balance_after=$2, comment=$3, review_note='', version=version+1 WHERE id=$1`,
     [id, data.balanceAfter, data.comment]);
   const version = data.version + 1;
+  await saveReportRevision(db,id);
   await enqueue(db, `report:${id}:${version}`, 'report', { id, version });
+  await enqueue(db, `review-alert:${id}:${version}`, 'review_alert', { id, version });
   await audit(db, actor.id, 'Отчёт отправлен', { report: id });
 }
 
 export const decisions = { approved: 'Отчёт одобрен', rejected: 'Отчёт отклонён', revision: 'Отчёт на доработке' } as const;
-export async function review(db: PoolClient, actor: Actor, id: string, version: number, decision: keyof typeof decisions, note: string) {
-  requireRole(actor, 'owner');
+const contestEntry = `EXISTS(SELECT 1 FROM contests c
+  WHERE r.first_submitted_at >= c.starts_at AND r.first_submitted_at < c.ends_at)`;
+export async function review(db: PoolClient, actor: Actor, id: string, version: number, decision: keyof typeof decisions, note: string, contestVerified = false,
+  photoNotes?:{start?:string;end?:string}) {
+  if (!actor.reviewer) requireRole(actor, 'owner');
   const row = await lockReport(db, id);
+  if (actor.role!=='owner' && row.deputy_id===actor.id) throw new Problem(403,'Свои отчёты проверяет другой сотрудник.');
   if (row.version !== version) throw new Problem(409, 'Эта версия отчёта устарела.');
   if (row.status === decision) return decisions[decision];
   if (row.status !== 'submitted') throw new Problem(409, 'Отчёт уже рассмотрен.');
-  await db.query(`UPDATE reports SET status=$2,review_note=$3,
-    approved_at=CASE WHEN $2='approved' THEN now() END WHERE id=$1`, [id, decision, note]);
+  if (contestVerified && (decision!=='approved' ||
+    !(await db.query(`SELECT ${contestEntry} AS eligible FROM reports r WHERE r.id=$1`,[id])).rows[0].eligible)) {
+    throw new Problem(400,'Этот отчёт нельзя включить в зачёт конкурса.');
+  }
+  await db.query(`UPDATE reports SET status=$2,review_note=$3,decision_at=now(),
+    approved_at=CASE WHEN $2='approved' THEN now() END,contest_verified=$4 WHERE id=$1`, [id, decision, note, contestVerified]);
+  const rate=(await effectiveRates(db))[row.kind as Kind];
   if (decision === 'approved') {
     await db.query('INSERT INTO payouts(report_id,deputy_id,amount,revenue,rent) VALUES($1,$2,$3,$4,$5)',
-      [id, row.deputy_id, rates[row.kind as Kind].premium, rates[row.kind as Kind].revenue, rates[row.kind as Kind].rent]);
+      [id, row.deputy_id, rate.premium,rate.revenue,rate.rent]);
   }
-  await enqueue(db, `decision:${id}:${version}`, 'decision', { id, deputy: row.deputy_id, decision, note });
+  const feedback=[note];
+  for(const stage of ['start','end'] as const) {
+    const comment=photoNotes?.[stage];
+    if(comment) {
+      await db.query('INSERT INTO report_photo_notes(report_id,version,stage,note) VALUES($1,$2,$3,$4)',[id,version,stage,comment]);
+      feedback.push((stage==='start'?'Скриншот начала: ':'Скриншот завершения: ')+comment);
+    }
+  }
+  await enqueue(db, `decision:${id}:${version}`, 'decision', { id, version, deputy: row.deputy_id, decision, note:feedback.filter(Boolean).join('\n') });
   await audit(db, actor.id, decisions[decision], { report: id, note });
-  return decision==='approved' ? `${decisions[decision]} · Чистая прибыль +${(rates[row.kind as Kind].revenue-rates[row.kind as Kind].rent-rates[row.kind as Kind].premium).toLocaleString('ru-RU')} ₽` : decisions[decision];
+  return decision==='approved' && actor.role==='owner' ? `${decisions[decision]} · Чистая прибыль +${(rate.revenue-rate.rent-rate.premium).toLocaleString('ru-RU')} ₽` : decisions[decision];
 }
 
 export async function payout(db: PoolClient, actor: Actor, id: string, step: 'authorize' | 'pay') {
@@ -218,10 +253,11 @@ export async function payout(db: PoolClient, actor: Actor, id: string, step: 'au
 }
 
 export const reportSelect = `SELECT r.*,d.nickname, p.amount AS premium,p.revenue AS revenue,p.rent AS rent,p.authorized_at,p.paid_at,p.paid_amount,
+  ${contestEntry} AS contest_entry,
   EXISTS(SELECT 1 FROM evidence e WHERE e.report_id=r.id AND e.stage='end') AS has_end
   FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id LEFT JOIN payouts p ON p.report_id=r.id`;
 
-export function summarySql() {
+export function summarySql(includeBreakdown = false) {
   return `SELECT count(*)::int AS total,
     count(*) FILTER(WHERE kind='high')::int AS high,
     count(*) FILTER(WHERE kind='medium')::int AS medium,
@@ -230,6 +266,10 @@ export function summarySql() {
     coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
     coalesce(sum(p.amount),0)::text AS accrued,
     coalesce(sum(p.paid_amount),0)::text AS paid
+    ${includeBreakdown?`,coalesce(sum(p.revenue) FILTER(WHERE kind='high'),0)::text AS high_revenue,
+    coalesce(sum(p.revenue) FILTER(WHERE kind='medium'),0)::text AS medium_revenue,
+    coalesce(sum(p.amount) FILTER(WHERE kind='high'),0)::text AS high_accrued,
+    coalesce(sum(p.amount) FILTER(WHERE kind='medium'),0)::text AS medium_accrued`:''}
     FROM reports r JOIN payouts p ON p.report_id=r.id `;
 }
 
@@ -242,7 +282,7 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
   const scope = actor.role === 'owner' ? null : actor.id;
   const summary = summarySql();
   const [total, period, points, reportPage, active, reviewCount, profile, paymentPage] = await Promise.all([
-    db.query(summary + 'WHERE ($1::text IS NULL OR r.deputy_id=$1)', [scope]),
+    db.query(summarySql(true) + 'WHERE ($1::text IS NULL OR r.deputy_id=$1)', [scope]),
     db.query(summary + `WHERE ($1::text IS NULL OR r.deputy_id=$1)
       AND (r.approved_at AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3::int`, [scope, settings.timezone, days]),
     db.query(`WITH days AS (SELECT ((now() AT TIME ZONE $2)::date - n) AS day FROM generate_series(0,$3::int-1) n)
@@ -259,12 +299,16 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
     db.query("SELECT count(*)::int AS count FROM reports WHERE status='submitted' AND ($1::text IS NULL OR deputy_id=$1)", [scope]),
     db.query(`SELECT d.*, (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id
       AND date_trunc('week',r.approved_at AT TIME ZONE $2)=date_trunc('week',now() AT TIME ZONE $2)) AS week,
+      (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id AND r.status='approved'
+        AND r.approved_at>=d.trial_since AND (r.approved_at AT TIME ZONE $2)::date<=d.trial_until) AS trial_done,
       (SELECT coalesce(jsonb_agg(w ORDER BY id DESC),'[]') FROM warnings w WHERE w.deputy_id=d.telegram_id) AS warnings,
       (SELECT coalesce(jsonb_agg(l ORDER BY starts_on DESC),'[]') FROM leaves l WHERE l.deputy_id=d.telegram_id) AS leaves
       FROM deputies d WHERE telegram_id=$1`, [scope, settings.timezone]),
     db.query(reportSelect + ' WHERE p.report_id IS NOT NULL AND ($1::text IS NULL OR r.deputy_id=$1) ORDER BY p.accrued_at DESC,r.id LIMIT 21 OFFSET $2', [scope, page * 20]),
   ]);
-  return { actor, company: { name: settings.name, timezone: settings.timezone }, rates, total: total.rows[0], period: period.rows[0],
+  const {high_revenue,medium_revenue,high_accrued,medium_accrued,...totals}=total.rows[0];
+  return { actor, company: { name: settings.name, timezone: settings.timezone }, rates:await effectiveRates(db), total:totals, period: period.rows[0],
+    rateBreakdown:{high_revenue,medium_revenue,high_accrued,medium_accrued},
     points: points.rows, reports: reportPage.rows.slice(0,20), more: reportPage.rows.length > 20, active: active.rows[0] ?? null,
     reviewCount: reviewCount.rows[0].count, profile: profile.rows[0] ?? null, payments: paymentPage.rows.slice(0,20),
     morePayments: paymentPage.rows.length > 20, serverTime: new Date().toISOString() };

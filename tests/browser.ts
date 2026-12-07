@@ -1,7 +1,17 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium, devices, type BrowserContext, type Page } from 'playwright';
-import { deputy, image, owner, setup, signed } from './helpers.js';
+import { randomUUID } from 'node:crypto';
+import { handleUpdate } from '../server/bot.js';
+import { botConfig, deputy, form, image, owner, setup, signed } from './helpers.js';
+
+async function setupBrowser(t:TestContext) {
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const app = await setup();
+  t.after(app.close);
+  return {app,browser};
+}
 
 async function open(context: BrowserContext, url: string, id?: number) {
   await context.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({
@@ -21,11 +31,98 @@ async function fits(page: Page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth));
 }
 
+test('Сообщение о проблеме с телефона открывается в кабинете владельца',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Issue_Builder',weeklyNorm:5})).status,200);
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(mobile,app.url+'?view=reports',deputy);
+  await page.getByRole('button',{name:'Меню',exact:true}).click();
+  await page.getByRole('button',{name:'Сообщить о проблеме'}).click();
+  const form=page.getByRole('dialog',{name:'Сообщить о проблеме'});
+  await form.getByLabel('Описание проблемы').fill('После открытия списка отчётов пропала кнопка.');
+  await form.getByLabel('Скриншот (необязательно)').setInputFiles({name:'issue.png',mimeType:'image/png',buffer:await image('#2e6d9f')});
+  await form.getByRole('button',{name:'Отправить обращение'}).click();
+  await form.getByRole('status').getByText(/Обращение #[A-F0-9]+ отправлено/).waitFor();
+  await form.getByRole('button',{name:'Готово'}).click();
+  const stored=(await (await app.call('/owner/support')).json()).rows[0];
+  assert.equal(stored.screen,'reports');
+  assert.match(stored.app_version,/\d{4}-\d{2}-\d{2}T/);
+  const desktop=await browser.newContext({viewport:{width:1440,height:1000}});
+  const {page:ownerPage}=await open(desktop,app.url+'?view=support&ticket='+stored.id,owner);
+  const ticket=ownerPage.getByRole('dialog',{name:/Обращение #/});
+  await ticket.getByText('После открытия списка отчётов пропала кнопка.',{exact:true}).waitFor();
+  await ticket.getByRole('button',{name:'Показать скриншот'}).click();
+  await ticket.getByRole('img',{name:'Скриншот из обращения'}).waitFor();
+  await ticket.getByRole('button',{name:'Отметить решённым'}).click();
+  await ownerPage.getByRole('button',{name:'Решённые',exact:true}).click();
+  await ownerPage.getByRole('button',{name:/После открытия списка отчётов/}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('Личный счёт подставляется в отчёт, активность и демо доступны в своих разделах',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Saved_Account',weeklyNorm:5})).status,200);
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(mobile,app.url+'?view=profile',deputy);
+  const account=page.getByRole('textbox',{name:'Сохранённый игровой счёт'});
+  await account.fill('555777');
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.getByText('Профиль сохранён',{exact:true}).waitFor();
+  await navigation(page,false,'Обзор');
+  await page.getByRole('button',{name:'Подать отчёт',exact:true}).first().click();
+  const dialog=page.getByRole('dialog',{name:'Отчёт о стройке'});
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
+  assert.equal(await dialog.getByRole('textbox',{name:'Игровой банковский счёт'}).inputValue(),'555777');
+  await fits(page);
+  assert.deepEqual(errors,[]);
+
+  const desktop=await browser.newContext({viewport:{width:1440,height:1000}});
+  const {page:ownerPage}=await open(desktop,app.url+'?view=operations',owner);
+  await ownerPage.getByRole('heading',{name:'Кто запускает бота'}).waitFor();
+  await ownerPage.getByText('Saved_Account',{exact:true}).waitFor();
+  await ownerPage.getByRole('button',{name:'Финансы',exact:true}).click();
+  await ownerPage.getByRole('heading',{name:'Казна и сверка'}).waitFor();
+  const anon=await browser.newContext();
+  const {page:demo}=await open(anon,app.url+'?demo=1');
+  await demo.getByRole('navigation',{name:'Разделы демо'}).getByRole('button',{name:'Отчёты',exact:true}).click();
+  await demo.getByRole('button',{name:/DEMO-01/}).click();
+  await demo.getByRole('dialog',{name:'Отчёт DEMO-01'}).waitFor();
+});
+
+test('После сбоя загрузки повторяется только второй скриншот',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Retry_Builder',weeklyNorm:5})).status,200);
+  await app.call('/profile',deputy,'PATCH',{account:'BANK-RETRY',remindCooldown:false});
+  const context=await browser.newContext({...devices['iPhone 13']});
+  const {page}=await open(context,app.url,deputy);
+  let first=0,second=0;
+  await page.route('**/api/evidence/stage/**',async route=>{
+    if(route.request().url().includes('/stage/start/')) first++;
+    else if(++second===1) {
+      await route.fulfill({status:503,json:{error:'Временный сбой второго файла.'}});return;
+    }
+    await route.continue();
+  });
+  await page.getByRole('button',{name:'Подать отчёт',exact:true}).first().click();
+  const dialog=page.getByRole('dialog',{name:'Отчёт о стройке'});
+  const next=dialog.getByRole('button',{name:'Далее',exact:true});
+  await next.click();await next.click();
+  for(const [number,colour] of [[1,'#433aaf'],[2,'#674c62']] as const) {
+    await dialog.getByLabel('Скриншот '+number,{exact:true}).setInputFiles({name:number+'.png',mimeType:'image/png',buffer:await image(colour)});
+  }
+  await next.click();
+  await dialog.getByRole('textbox',{name:'Окончание КД'}).fill('18:30');
+  await next.click();
+  const send=dialog.getByRole('button',{name:'Отправить в Telegram'});
+  await send.click();
+  await dialog.getByRole('alert').getByText('Временный сбой второго файла.').waitFor();
+  await send.click();
+  await page.getByRole('status').getByText('Отчёт отправлен на проверку').waitFor();
+  assert.deepEqual({first,second},{first:1,second:2});
+});
+
 test('Веб-интерфейс: кабинет владельца, мобильная стройка и выплата', async t => {
-  const app = await setup();
-  t.after(app.close);
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined, args:['--no-sandbox']});
-  t.after(()=>browser.close());
+  const {app,browser}=await setupBrowser(t);
 
   const desktop = await browser.newContext({viewport:{width:1440,height:1000}});
   const {page:ownerPage,errors:ownerErrors} = await open(desktop,app.url,owner);
@@ -109,10 +206,7 @@ test('Веб-интерфейс: кабинет владельца, мобиль
 });
 
 test('Публичный экран: desktop и Android, навигация и отсутствие закрытых данных', async t => {
-  const app = await setup();
-  t.after(app.close);
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined, args:['--no-sandbox']});
-  t.after(()=>browser.close());
+  const {app,browser}=await setupBrowser(t);
   for (const [index,options] of [{viewport:{width:1440,height:1000}},devices['Pixel 7']].entries()) {
     const context = await browser.newContext(options);
     const {page,errors} = await open(context,app.url);
@@ -126,15 +220,109 @@ test('Публичный экран: desktop и Android, навигация и �
   }
 });
 
+test('Заместитель продолжает старый черновик с сохранённым скриншотом', async t => {
+  const {app,browser}=await setupBrowser(t);
+  const member = await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Draft_Builder',weeklyNorm:5});
+  assert.equal(member.status,200,await member.text());
+  const draft = await app.call('/reports',deputy,'POST',await form({
+    requestId:randomUUID(),kind:'high',account:'BANK-42',balanceBefore:'0',
+  },{start:'#112240'}));
+  assert.equal(draft.status,200);
+  const {id} = await draft.json();
+  const savedScreenshot = await image('#112240');
+  await app.pool.query(`UPDATE evidence SET bytes=$2, mime='image/png', telegram_file_id=NULL
+    WHERE report_id=$1 AND stage='start'`,[id,savedScreenshot]);
+
+  const context = await browser.newContext({...devices['iPhone 13']});
+  const {page,errors} = await open(context,app.url,deputy);
+  await page.getByRole('button',{name:'Продолжить отчёт Черновик стройки'}).click();
+  const dialog = page.getByRole('dialog',{name:'Отчёт о стройке'});
+  await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await navigation(page,false,'Отчёты');
+  await page.getByRole('button',{name:'Продолжить отчёт',exact:true}).click();
+  const next = dialog.getByRole('button',{name:'Далее',exact:true});
+  await next.click();
+  const account = dialog.getByLabel('Игровой банковский счёт');
+  assert.equal(await account.inputValue(),'BANK-42');
+  await account.fill('   ');
+  await next.click();
+  await dialog.getByRole('alert').getByText('Укажите игровой банковский счёт.').waitFor();
+  await account.fill('BANK-43');
+  await next.click();
+  await dialog.getByText('Скриншот сохранён · нажмите для замены').waitFor();
+  await dialog.getByLabel('Скриншот 2',{exact:true}).setInputFiles({
+    name:'end.png',mimeType:'image/png',buffer:await image('#c13220'),
+  });
+  await next.click();
+  await dialog.getByRole('textbox',{name:'Окончание КД'}).fill('15:51');
+  await next.click();
+  await dialog.getByRole('img',{name:'Начало стройки'}).waitFor();
+  await dialog.getByRole('button',{name:'Отправить в Telegram'}).click();
+  await page.getByRole('status').getByText('Отчёт отправлен на проверку').waitFor();
+  const row = await app.pool.query('SELECT id, status, account FROM reports');
+  assert.deepEqual(row.rows,[{id,status:'submitted',account:'BANK-43'}]);
+  const start = await app.call('/reports/'+id+'/evidence/start',deputy);
+  assert.equal(start.status,200);
+  assert.deepEqual(Buffer.from(await start.arrayBuffer()),savedScreenshot);
+  assert.deepEqual(errors,[]);
+});
+
+test('Конкурс на телефоне, призы, проверка /time и приглашение',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Cup_Builder',weeklyNorm:5})).status,200);
+  const desktop=await browser.newContext({viewport:{width:1440,height:1000}});
+  const {page:ownerPage}=await open(desktop,app.url+'?view=settings',owner);
+  const invite=ownerPage.getByRole('textbox',{name:'Ссылка-приглашение в группу'});
+  await invite.fill('https://t.me/+FromSettings');
+  await ownerPage.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await ownerPage.getByText('Настройки сохранены',{exact:true}).waitFor();
+  assert.equal((await (await app.call('/owner/settings')).json()).group_invite_url,'https://t.me/+FromSettings');
+
+  await ownerPage.getByRole('textbox',{name:'Название конкурса'}).fill('Строительный кубок');
+  await ownerPage.getByRole('spinbutton',{name:'Продолжительность в днях'}).fill('13');
+  await ownerPage.getByRole('spinbutton',{name:'Призовой фонд, ₽'}).fill('5000000');
+  await ownerPage.getByRole('spinbutton',{name:'1 место, ₽'}).fill('3000000');
+  await ownerPage.getByRole('spinbutton',{name:'2 место, ₽'}).fill('1500000');
+  await ownerPage.getByRole('spinbutton',{name:'3 место, ₽'}).fill('500000');
+  await ownerPage.getByRole('button',{name:'Сохранить конкурс'}).click();
+  await ownerPage.getByText('Настройки конкурса сохранены',{exact:true}).waitFor();
+  await handleUpdate(app.pool,async()=>undefined as never,botConfig,{update_id:3001,callback_query:{
+    id:'start-cup',from:{id:owner},data:'contest:start:custom:'+randomUUID(),message:{chat:{id:owner,type:'private'},message_id:4},
+  }});
+  const response=await app.call('/reports/complete',deputy,'POST',await form({
+    requestId:randomUUID(),kind:'high',account:'BANK-54',cooldown:'12:30',
+  },{start:'#a45671',end:'#4d51af'}));
+  assert.equal(response.status,200);
+  const {id}=await response.json();
+  await ownerPage.goto(app.url+'?view=reports&report='+id);
+  await ownerPage.getByRole('checkbox',{name:/На обоих скриншотах видно \/time/}).check();
+  await ownerPage.getByRole('button',{name:'Одобрить и начислить премию'}).click();
+  await ownerPage.getByText(/Отчёт одобрен · Чистая прибыль/).waitFor();
+
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(mobile,app.url,deputy);
+  await page.getByRole('button',{name:/Конкурс команды Баллы/}).click();
+  await page.getByRole('heading',{name:'Строительный кубок'}).waitFor();
+  await page.getByRole('heading',{name:'Призовой фонд'}).waitFor();
+  await page.getByRole('heading',{name:'Таблица участников'}).waitFor();
+  await page.getByRole('list',{name:'Баллы участников'}).getByText('Cup_Builder · вы',{exact:true}).waitFor();
+  await page.getByText('2 б.',{exact:true}).waitFor();
+  await fits(page);
+  if (process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/contest-prizes.png',animations:'disabled',scale:'css',
+  });
+  await page.goto(app.url+'?view=reports&report='+id);
+  const dialog=page.getByRole('dialog',{name:'Высокая стройка'});
+  await dialog.getByText('BANK-54',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
 test('Мобильный профиль, календарь и частичная выплата со скрином',async t=>{
-  const app=await setup();t.after(app.close);
-  const {form}=await import('./helpers.js');
-  const {randomUUID}=await import('node:crypto');
+  const {app,browser}=await setupBrowser(t);
   await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Mobile_Builder',weeklyNorm:5});
   const response=await app.call('/reports/complete',deputy,'POST',await form({requestId:randomUUID(),kind:'medium',account:'BANK-22',cooldown:'20:15'},{start:'#123abc',end:'#abc123'}));
   const report=await response.json();assert.equal(response.status,200);
   await app.call('/reports/'+report.id+'/review',owner,'POST',{version:1,decision:'approved'});
-  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']});t.after(()=>browser.close());
   const context=await browser.newContext({...devices['iPhone 13']});
   const {page,errors}=await open(context,app.url+'?view=profile',deputy);
   await page.getByRole('heading',{name:'Mobile_Builder',exact:true}).waitFor();

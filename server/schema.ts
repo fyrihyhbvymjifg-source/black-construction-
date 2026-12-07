@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS company (
   stats_hour integer NOT NULL DEFAULT 9 CHECK (stats_hour BETWEEN 0 AND 23)
 );
 INSERT INTO company DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS group_invite_url text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS contest_settings jsonb;
 CREATE TABLE IF NOT EXISTS deputies (
   telegram_id text PRIMARY KEY,
   nickname text NOT NULL,
@@ -52,6 +54,18 @@ CREATE TABLE IF NOT EXISTS reports (
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS cooldown text
   CHECK (cooldown ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 ALTER TABLE reports ALTER COLUMN balance_before DROP NOT NULL;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS first_submitted_at timestamptz;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS contest_verified boolean NOT NULL DEFAULT false;
+UPDATE reports SET first_submitted_at=submitted_at WHERE first_submitted_at IS NULL AND submitted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS reports_first_submission ON reports(first_submitted_at) WHERE first_submitted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS contests (
+  id uuid PRIMARY KEY,
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  CHECK (ends_at > starts_at)
+);
+CREATE INDEX IF NOT EXISTS contests_start ON contests(starts_at DESC);
+ALTER TABLE contests ADD COLUMN IF NOT EXISTS settings jsonb;
 CREATE TABLE IF NOT EXISTS telegram_report_drafts (
   chat_id text NOT NULL,
   topic_id integer NOT NULL,

@@ -1,4 +1,7 @@
 import { ensureTopics } from './topics.js';
+import { contestBoard, contestSettingsSchema, defaultContestSettings, finalizeContest } from './contests.js';
+import { registerOperations } from './operations-api.js';
+import { perceptualHash, reportHistory } from './report-tools.js';
 import { balances, decideApplication, transfer, undoApproval } from './features.js';
 import { createHash } from 'node:crypto';
 import express, { type Request } from 'express';
@@ -9,8 +12,8 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
 import { authenticWebhook, handleUpdate, telegramApi, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
-import type { Config } from './config.js';
-import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
+import { telegramGroupInvite, type Config } from './config.js';
+import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, imageFrom, payout, reportSelect, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
 const text = (length: number) => z.string().trim().min(1).max(length);
 const optionalText = (length: number) => z.string().trim().max(length).default('');
@@ -39,7 +42,7 @@ async function screenshot(req: Request, name: string, required = false): Promise
   } catch { throw new Problem(400, 'Не удалось прочитать скриншот. Попробуйте другой файл.'); }
 }
 
-export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> & Partial<Pick<Config,'PUBLIC_URL' | 'TELEGRAM_WEBHOOK'>>) | null,
+export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> & Partial<Pick<Config,'PUBLIC_URL' | 'TELEGRAM_WEBHOOK' | 'GROUP_INVITE_URL'>>) | null,
   screenshots?: ScreenshotStore, telegramTransport?: TelegramCall) {
   const storage = screenshots ?? (config && telegramScreenshots(config.BOT_TOKEN));
   const app = express();
@@ -83,6 +86,30 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     return transaction(pool!, async db => action(db, await actorFor(db, actor, config!.OWNER_ID, true)));
   }
 
+  api.post('/support', uploads.fields([{name:'screenshot',maxCount:1}]), async (req,res)=>{
+    const data=z.object({
+      requestId:id,description:text(1500),screen:z.string().regex(/^[a-z][a-z-]{0,40}$/),
+      appVersion:z.string().trim().min(1).max(80),
+    }).parse(req.body);
+    const image=await screenshot(req,'screenshot');
+    await change(res.locals.actor, async (db,actor)=>{
+      const saved=await db.query(`INSERT INTO support_requests(id,author_id,author_name,description,screen,app_version,screenshot)
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+      [data.requestId,actor.id,actor.name,data.description,data.screen,data.appVersion,image?.bytes]);
+      if (saved.rowCount) {
+        await enqueue(db,'support:'+data.requestId,'support_request',{id:data.requestId});
+        return;
+      }
+      const prior=(await db.query('SELECT author_id,description,screen,app_version,screenshot FROM support_requests WHERE id=$1',
+        [data.requestId])).rows[0];
+      if(prior.author_id!==actor.id || prior.description!==data.description || prior.screen!==data.screen ||
+        prior.app_version!==data.appVersion || (prior.screenshot ? !image || !prior.screenshot.equals(image.bytes) : Boolean(image))) {
+        throw new Problem(409,'Это обращение уже сохранено. Для другого сообщения откройте форму заново.');
+      }
+    });
+    res.json({id:data.requestId});
+  });
+
   api.get('/dashboard', async (req, res) => {
     const query = z.object({
       days: z.coerce.number().pipe(z.union([z.literal(7), z.literal(30), z.literal(90)])).default(7),
@@ -93,17 +120,64 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     }).parse(req.query);
     res.json(await snapshot(pool!, res.locals.actor, query.days, query.page, query.filter, query.search, query.kind));
   });
+  api.get('/contest', async (req,res) => {
+    const contest = id.optional().parse(req.query.id);
+    res.json(await contestBoard(pool!,res.locals.actor.id,contest));
+  });
+  api.get('/review-queue',async(_req,res)=>{
+    const actor:Actor=res.locals.actor;
+    if(!actor.reviewer) requireRole(actor,'owner');
+    res.json((await pool!.query(reportSelect+
+      " WHERE r.status='submitted' AND ($1::text IS NULL OR r.deputy_id<>$1) ORDER BY r.submitted_at LIMIT 100",
+      [actor.role==='owner'?null:actor.id])).rows);
+  });
+  const reportAccess="($2::text IS NULL OR r.deputy_id=$2 OR ($3 AND r.status='submitted'))";
+  function reportScope(actor:Actor) {return [actor.role==='owner'?null:actor.id,actor.reviewer??false] as const;}
+  api.get('/reports/:id', async (req,res) => {
+    const report = id.parse(req.params.id);
+    const actor:Actor = res.locals.actor;
+    const row=(await pool!.query(reportSelect+' WHERE r.id=$1 AND '+reportAccess,[report,...reportScope(actor)])).rows[0];
+    if (!row) throw new Problem(404,'Отчёт не найден.');
+    res.json(row);
+  });
+  api.get('/reports/:id/history',async(req,res)=>{
+    const report=id.parse(req.params.id);
+    const actor:Actor=res.locals.actor;
+    if(!(await pool!.query('SELECT 1 FROM reports r WHERE r.id=$1 AND '+reportAccess,[report,...reportScope(actor)])).rowCount) {
+      throw new Problem(404,'Отчёт не найден.');
+    }
+    res.json(await reportHistory(pool!,report,actor.role==='owner' || Boolean(actor.reviewer)));
+  });
   api.get('/reports/:id/evidence/:stage', async (req, res) => {
     const report = id.parse(req.params.id);
     const stage = z.enum(['start','end']).parse(req.params.stage);
     const actor: Actor = res.locals.actor;
     const row = (await pool!.query(`SELECT e.bytes,e.mime,e.telegram_file_id FROM evidence e JOIN reports r ON r.id=e.report_id
-      WHERE e.report_id=$1 AND e.stage=$2 AND ($3::text IS NULL OR r.deputy_id=$3)`,
-      [report, stage, actor.role === 'owner' ? null : actor.id])).rows[0];
+      WHERE e.report_id=$1 AND e.stage=$4 AND ${reportAccess}`,
+      [report,...reportScope(actor),stage])).rows[0];
     if (!row) throw new Problem(404, 'Скриншот не найден.');
     const bytes = row.telegram_file_id ? await storage!.download(row.telegram_file_id) : row.bytes;
     res.type(row.mime).send(bytes);
   });
+  api.post('/evidence/stage/:stage/:key',(_req,res,next)=>{requireRole(res.locals.actor,'deputy');next();},
+    uploads.fields([{name:'file',maxCount:1}]),async(req,res)=>{
+      const stage=z.enum(['start','end']).parse(req.params.stage);
+      const key=id.parse(req.params.key);
+      const image=await screenshot(req,'file',true);
+      await change(res.locals.actor,async(db,actor)=>{
+        const saved=await db.query('SELECT deputy_id,stage,bytes FROM staged_evidence WHERE key=$1 AND expires_at>now()',[key]);
+        if(saved.rowCount) {
+          const previous=saved.rows[0];
+          if(previous.deputy_id!==actor.id || previous.stage!==stage || !previous.bytes.equals(image.bytes)) {
+            throw new Problem(409,'Этот номер загрузки занят. Выберите файл заново.');
+          }
+          return;
+        }
+        await db.query('DELETE FROM staged_evidence WHERE key=$1 AND expires_at<=now()',[key]);
+        await db.query('INSERT INTO staged_evidence(key,deputy_id,stage,bytes) VALUES($1,$2,$3,$4)',[key,actor.id,stage,image.bytes]);
+      });
+      res.json({key});
+    });
   api.post('/reports', (_req, res, next) => { requireRole(res.locals.actor, 'deputy'); next(); },
     uploads.fields([{ name: 'start', maxCount: 1 }]), async (req, res) => {
       const data = z.object({ requestId: id, kind: z.enum(['high','medium']), account: text(64), balanceBefore: money }).parse(req.body);
@@ -113,18 +187,24 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.post(['/reports/complete','/reports/:id/complete'], (_req,res,next) => { requireRole(res.locals.actor,'deputy');next(); },
     uploads.fields([{name:'start',maxCount:1},{name:'end',maxCount:1}]), async (req,res) => {
       const data = z.object({requestId:id,kind:z.enum(['high','medium']),
-        account:text(64).refine(value=>!/^[_—–-]+$/u.test(value)),cooldown:z.string().regex(cooldownPattern)}).parse(req.body);
+        account:text(64).refine(value=>!/^[_—–-]+$/u.test(value)),cooldown:z.string().regex(cooldownPattern),
+        assignment:id.optional(),startKey:id.optional(),endKey:id.optional()}).parse(req.body);
       const previous = req.params.id === undefined ? undefined : {id:id.parse(req.params.id),version:version.parse(req.body.version)};
-      const [first,second] = previous ? await Promise.all([screenshot(req,'start'),screenshot(req,'end')]) : await Promise.all([screenshot(req,'start',true),screenshot(req,'end',true)]);
-      const firstHash = first && createHash('sha256').update(first.bytes).digest('hex');
-      const secondHash = second && createHash('sha256').update(second.bytes).digest('hex');
-      if (firstHash && firstHash === secondHash) throw new Problem(409,'Добавьте два разных скриншота.');
       const report = await change(res.locals.actor,(db,actor)=>completedReport(db,actor,data,async()=>{
-        const photo=async(stage:'start'|'end',image:typeof first,hash?:string)=>{
-          if(image) return {...await storage!.upload(actor.id,stage,image),uploadHash:hash};
-          const old=previous && (await db.query('SELECT telegram_file_id,sha256 FROM evidence WHERE report_id=$1 AND stage=$2',[previous.id,stage])).rows[0];
-          if(!old?.telegram_file_id) throw new Problem(400,'Добавьте оба скриншота.');
-          return {fileId:old.telegram_file_id,uniqueId:old.telegram_file_id,uploadHash:old.sha256};
+        const load=async(stage:'start'|'end',key?:string)=>{
+          if(!key) return previous?screenshot(req,stage):screenshot(req,stage,true);
+          const saved=(await db.query('SELECT bytes FROM staged_evidence WHERE key=$1 AND deputy_id=$2 AND stage=$3 AND expires_at>now()',
+            [key,actor.id,stage])).rows[0];
+          if(!saved) throw new Problem(409,'Срок загрузки истёк. Выберите скриншот снова.');
+          return {bytes:saved.bytes as Buffer,mime:'image/jpeg'};
+        };
+        const [first,second]=await Promise.all([load('start',data.startKey),load('end',data.endKey)]);
+        const firstHash = first && createHash('sha256').update(first.bytes).digest('hex');
+        const secondHash = second && createHash('sha256').update(second.bytes).digest('hex');
+        if (firstHash && firstHash === secondHash) throw new Problem(409,'Добавьте два разных скриншота.');
+        const photo = async (stage:'start'|'end', image:typeof first, hash?:string) => {
+          if (!image) return undefined;
+          return {...await storage!.upload(actor.id,stage,image),uploadHash:hash,visualHash:await perceptualHash(image.bytes)};
         };
         return [await photo('start',first,firstHash),await photo('end',second,secondHash)];
       },undefined,previous));
@@ -140,8 +220,9 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     });
   api.post('/reports/:id/review', async (req, res) => {
     const report = id.parse(req.params.id);
-    const data = z.object({ version, decision: z.enum(['approved','rejected','revision']), note: optionalText(500) }).parse(req.body);
-    const message = await change(res.locals.actor, (db, actor) => review(db, actor, report, data.version, data.decision, data.note));
+    const data = z.object({version,decision:z.enum(['approved','rejected','revision']),note:optionalText(500),contestVerified:z.boolean().default(false),
+      photoNotes:z.object({start:optionalText(350),end:optionalText(350)}).optional()}).parse(req.body);
+    const message = await change(res.locals.actor, (db, actor) => review(db, actor, report, data.version, data.decision, data.note, data.contestVerified,data.photoNotes));
     res.json({ message });
   });
   api.post('/payouts/:id/:step', async (req, res) => {
@@ -159,7 +240,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   });
   api.get('/balances',async(_req,res)=>res.json(await balances(pool!,res.locals.actor)));
   api.patch('/profile',async(req,res)=>{
-    const data=z.object({account:optionalText(64),remindCooldown:z.boolean()}).parse(req.body);
+    const data=z.object({account:optionalText(64).refine(value=>!/^[_—–-]+$/u.test(value)),remindCooldown:z.boolean()}).parse(req.body);
     await change(res.locals.actor,async(db,actor)=>{
       requireRole(actor,'deputy');
       await db.query('UPDATE deputies SET account=$2,remind_cooldown=$3 WHERE telegram_id=$1',[actor.id,data.account,data.remindCooldown]);
@@ -202,8 +283,16 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     if(!row?.proof_file_id) throw new Problem(404,'Скриншот перевода не найден.');
     res.type('image/jpeg').send(await storage!.download(row.proof_file_id));
   });
+  api.get('/transfers/:id',async(req,res)=>{
+    const actor:Actor=res.locals.actor;
+    const row=(await pool!.query(`SELECT t.id,t.amount,t.account,t.created_at,d.nickname,t.proof_file_id IS NOT NULL AS has_proof
+      FROM transfers t JOIN deputies d ON d.telegram_id=t.deputy_id WHERE t.id=$1 AND ($2::text IS NULL OR t.deputy_id=$2)`,
+    [id.parse(req.params.id),actor.role==='owner'?null:actor.id])).rows[0];
+    if(!row) throw new Problem(404,'Перевод не найден.');
+    res.json(row);
+  });
   api.post('/transfers',(_req,res,next)=>{requireRole(res.locals.actor,'owner');next();},uploads.fields([{name:'proof',maxCount:1}]),async(req,res)=>{
-    const data=z.object({requestId:id,deputy:telegramId,ids:z.string().transform(value=>value.split(',')).pipe(z.array(id).min(1).max(100).refine(ids=>new Set(ids).size===ids.length)),amount:money.refine(n=>n>0),confirmed:z.literal('true')}).parse(req.body);
+    const data=z.object({requestId:id,deputy:telegramId,ids:z.string().transform(value=>value.split(',')).pipe(z.array(id).min(1).max(100).refine(ids=>new Set(ids).size===ids.length)),amount:money.refine(n=>n>0),confirmed:z.literal('true'),allowDuplicate:z.literal('true').optional()}).parse(req.body);
     const proof=await screenshot(req,'proof');
     const result=await change(res.locals.actor,(db,actor)=>transfer(db,actor,data,proof?()=>storage!.upload(actor.id,'end',proof).then(p=>p.fileId):undefined));
     res.json({id:result});
@@ -215,6 +304,37 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   const owner = express.Router();
   api.use('/owner', owner);
   owner.use((_req, res, next) => { requireRole(res.locals.actor, 'owner'); next(); });
+  const supportFields='id,author_id,author_name,description,screen,app_version,created_at,closed_at,screenshot IS NOT NULL AS has_screenshot';
+  owner.get('/support',async(req,res)=>{
+    const status=z.enum(['open','closed']).default('open').parse(req.query.status);
+    const page=z.coerce.number().int().min(0).max(10000).default(0).parse(req.query.page);
+    const {rows}=await pool!.query(`SELECT ${supportFields} FROM support_requests
+      WHERE (closed_at IS NULL)=($1='open') ORDER BY created_at DESC,id DESC LIMIT 31 OFFSET $2`,[status,page*30]);
+    res.json({rows:rows.slice(0,30),more:rows.length>30});
+  });
+  owner.get('/support/:id',async(req,res)=>{
+    const {rows}=await pool!.query(`SELECT ${supportFields} FROM support_requests WHERE id=$1`,[id.parse(req.params.id)]);
+    if(!rows[0]) throw new Problem(404,'Обращение не найдено.');
+    res.json(rows[0]);
+  });
+  owner.get('/support/:id/screenshot',async(req,res)=>{
+    const {rows}=await pool!.query('SELECT screenshot FROM support_requests WHERE id=$1',[id.parse(req.params.id)]);
+    if(!rows[0]?.screenshot) throw new Problem(404,'Скриншот не найден.');
+    res.type('image/jpeg').send(rows[0].screenshot);
+  });
+  owner.patch('/support/:id',async(req,res)=>{
+    const ticket=id.parse(req.params.id);
+    const {closed}=z.object({closed:z.boolean()}).parse(req.body);
+    await change(res.locals.actor,async(db,actor)=>{
+      const changed=await db.query(`UPDATE support_requests SET closed_at=CASE WHEN $2 THEN now() END
+        WHERE id=$1 AND (closed_at IS NOT NULL)<>$2`,[ticket,closed]);
+      if(changed.rowCount) await audit(db,actor.id,closed?'Обращение закрыто':'Обращение открыто повторно',{ticket});
+      else if(!(await db.query('SELECT 1 FROM support_requests WHERE id=$1',[ticket])).rowCount) {
+        throw new Problem(404,'Обращение не найдено.');
+      }
+    });
+    res.json({ok:true});
+  });
   owner.get('/team', async (_req, res) => {
     const data = await pool!.query(`SELECT d.*,count(r.id)::int AS approved,
       count(r.id) FILTER(WHERE date_trunc('week',r.approved_at AT TIME ZONE c.timezone)=date_trunc('week',now() AT TIME ZONE c.timezone))::int AS week,
@@ -290,19 +410,38 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     await ensureTopics(pool!,telegramTransport??telegramApi(config!.BOT_TOKEN),res.locals.actor.id);
     res.json({ok:true});
   });
-  owner.get('/settings', async (_req, res) => res.json(await company(pool!)));
+  owner.get('/settings', async (_req, res) => {
+    const settings = await company(pool!);
+    res.json({...settings,group_invite_url:settings.group_invite_url ?? config!.GROUP_INVITE_URL ?? '',
+      contest_settings:settings.contest_settings ?? defaultContestSettings});
+  });
+  owner.put('/contest-settings', async (req,res) => {
+    const settings = contestSettingsSchema.parse(req.body);
+    await change(res.locals.actor,async(db,actor)=>{
+      await db.query('UPDATE company SET contest_settings=$1',[settings]);
+      await audit(db,actor.id,'Настройки конкурса изменены',{budget:settings.budget,prizes:settings.prizes,days:settings.days});
+    });
+    res.json({ok:true});
+  });
+  owner.post('/contest/:id/publish',async(req,res)=>{
+    await finalizeContest(pool!,res.locals.actor.id,id.parse(req.params.id));
+    res.json({ok:true});
+  });
   owner.put('/settings', async (req, res) => {
     const data = z.object({
       name: text(60), timezone: text(80), groupId: z.string().regex(/^-\d{1,16}$/).nullable(),
       reportsTopic: topics, paymentsTopic: topics, statsTopic: topics, statsHour: z.number().int().min(0).max(23),
+      groupInviteUrl: z.union([z.literal(''),telegramGroupInvite]).optional(),
     }).parse(req.body);
     await change(res.locals.actor, async (db, actor) => {
       if (!(await db.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [data.timezone])).rowCount) {
         throw new Problem(400, 'Укажите часовой пояс IANA, например Europe/Moscow.');
       }
-      await db.query(`UPDATE company SET name=$1,timezone=$2,group_id=$3,reports_topic=$4,payments_topic=$5,stats_topic=$6,stats_hour=$7`,
-        [data.name,data.timezone,data.groupId,data.reportsTopic,data.paymentsTopic,data.statsTopic,data.statsHour]);
-      await audit(db, actor.id, 'Настройки компании изменены', data);
+      const {groupInviteUrl,...settings}=data;
+      await db.query(`UPDATE company SET name=$1,timezone=$2,group_id=$3,reports_topic=$4,payments_topic=$5,stats_topic=$6,stats_hour=$7,
+        group_invite_url=coalesce($8,group_invite_url)`,
+        [data.name,data.timezone,data.groupId,data.reportsTopic,data.paymentsTopic,data.statsTopic,data.statsHour,groupInviteUrl]);
+      await audit(db, actor.id, 'Настройки компании изменены', settings);
     });
     res.json({ ok: true });
   });
@@ -311,6 +450,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     const result = await pool!.query('SELECT * FROM audit ORDER BY id DESC LIMIT 31 OFFSET $1', [page * 30]);
     res.json({ rows: result.rows.slice(0,30), more: result.rows.length > 30 });
   });
+  registerOperations(api,owner,pool,config?.OWNER_ID??'');
   api.use((_req, _res, next) => next(new Problem(404, 'Запрос не найден.')));
   app.use(express.static(resolve('dist/web'), { index: 'index.html' }));
   app.use((req, res, next) => {
@@ -320,7 +460,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error instanceof Problem) { res.status(error.status).json({ error: error.message }); return; }
     if (error instanceof z.ZodError) {
-      const hints:Record<string,string>={account:'Укажите свой банковский счёт (до 64 символов).',cooldown:'Окончание КД укажите в формате ЧЧ:ММ.',amount:'Укажите положительную сумму перевода целым числом.',confirmed:'Подтвердите фактический перевод в игре.',nickname:'Укажите игровой ник (до 40 символов).',telegramId:'Telegram ID должен содержать только цифры.',note:'Укажите причину (до 500 символов).',ids:'Выберите от 1 до 100 разных отчётов.'};
+      const hints:Record<string,string>={account:'Укажите свой банковский счёт (до 64 символов).',cooldown:'Окончание КД укажите в формате ЧЧ:ММ.',amount:'Укажите положительную сумму перевода целым числом.',confirmed:'Подтвердите фактический перевод в игре.',nickname:'Укажите игровой ник (до 40 символов).',telegramId:'Telegram ID должен содержать только цифры.',note:'Укажите причину (до 500 символов).',ids:'Выберите от 1 до 100 разных отчётов.',groupInviteUrl:'Укажите ссылку на группу Telegram, начинающуюся с https://t.me/.',prizes:'Проверьте суммы призов. Общая сумма должна укладываться в бюджет конкурса.'};
       res.status(400).json({error:[...new Set(error.issues.map(i=>hints[String(i.path[0])]??'Проверьте поле: '+i.path.join('.')))].join(' ')});return;
     }
     if (error instanceof multer.MulterError) { res.status(400).json({ error: 'Проверьте вложения. Максимум 8 МБ на изображение.' }); return; }

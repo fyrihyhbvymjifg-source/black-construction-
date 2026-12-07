@@ -7,31 +7,47 @@ export type Report = {
   telegram_chat?: string; telegram_message?: number; source_chat?: string; source_message?: number; paid_amount?: string;
   account: string; cooldown: string | null; balance_before: string | null; balance_after: string | null; version: number; review_note: string;
   comment: string; premium: string | null; paid_at: string | null; authorized_at: string | null; has_end: boolean;
+  contest_entry?:boolean; contest_verified?:boolean;
 };
 export type Warning = { id: number; reason: string; created_at: string };
 export type Leave = { id: number; starts_on: string; ends_on: string; note: string };
 export type Deputy = {
   account: string; remind_cooldown: boolean;
+  availability?:string;
+  trial_until?:string;trial_goal?:number;trial_done?:number;
   telegram_id: string; nickname: string; blocked: boolean; weekly_norm: number;
   approved: number; week: number; warnings: Warning[]; leaves: Leave[];
 };
+export type ContestSettings = {
+  title:string; intro:string; days:number; budget:number; prizes:[number,number,number];
+};
 export type Settings = {
   name: string; timezone: string; group_id: string | null; reports_topic: number | null;
+  group_invite_url: string;
+  contest_settings: ContestSettings;
   payments_topic: number | null; stats_topic: number | null; stats_hour: number;
 };
 export type Dashboard = {
-  actor: { id: string; name: string; role: 'owner' | 'deputy' };
+  actor: { id: string; name: string; role: 'owner' | 'deputy'; reviewer?:boolean };
   company: { name: string; timezone: string };
   rates: Record<Kind, { label: string; revenue: number; rent: number; premium: number }>;
   total: Totals; period: Totals; points: { day: string; value: string; profit: string; premium: string }[];
+  rateBreakdown?:{high_revenue:string;medium_revenue:string;high_accrued:string;medium_accrued:string};
   active: Report | null; profile: Deputy | null; reports: Report[]; more: boolean; payments: Report[];
   morePayments: boolean; reviewCount: number; serverTime: string;
 };
 export type Audit = { rows: { id: string; actor: string; action: string; detail: Record<string, unknown>; created_at: string }[]; more: boolean };
-type TelegramWebApp = { initData: string; ready: () => void; expand: () => void; setHeaderColor?: (color: string) => void; setBackgroundColor?: (color: string) => void };
+type TelegramWebApp = { initData: string; ready: () => void; expand: () => void; setHeaderColor?: (color: string) => void; setBackgroundColor?: (color: string) => void;
+  HapticFeedback?:{impactOccurred?:(kind:'light')=>void;notificationOccurred?:(kind:'success')=>void} };
 export const telegram = (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp;
 export const initData = telegram?.initData ?? '';
 export const botUrl = 'https://t.me/BlackConstructionManagerBot';
+export function haptic(kind:'light'|'success') {
+  try {
+    if(kind==='success') telegram?.HapticFeedback?.notificationOccurred?.('success');
+    else telegram?.HapticFeedback?.impactOccurred?.('light');
+  } catch { /* Older Telegram webviews may reject unsupported feedback. */ }
+}
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -51,6 +67,29 @@ export async function api<T = { ok: true }>(path: string, method = 'GET', values
 }
 export async function evidence(path: string, signal?: AbortSignal) {
   return (await request(path, 'GET', undefined, signal)).blob();
+}
+export function uploadEvidence(stage:'start'|'end',key:string,file:File,progress:(percent:number)=>void,signal:AbortSignal) {
+  return new Promise<void>((resolve,reject)=>{
+    if(signal.aborted) {reject(signal.reason);return;}
+    const request=new XMLHttpRequest();
+    const stop=()=>request.abort();
+    const retry=()=>reject(new Error('Связь прервалась. Повторите отправку, уже загруженные файлы сохранятся.'));
+    request.open('POST','/api/evidence/stage/'+stage+'/'+key);
+    request.setRequestHeader('Authorization','tma '+initData);
+    request.timeout=60_000;
+    request.upload.onprogress=event=>{if(event.lengthComputable) progress(Math.min(99,Math.round(event.loaded/event.total*100)));};
+    request.onload=()=>{
+      if(request.status>=200 && request.status<300) {progress(100);resolve();return;}
+      let message='Не удалось загрузить файл.';
+      try {message=JSON.parse(request.responseText).error??message;} catch { /* Non-JSON gateway error. */ }
+      reject(new ApiError(request.status,message));
+    };
+    request.onerror=retry;request.ontimeout=retry;
+    request.onabort=()=>reject(signal.reason);
+    request.onloadend=()=>signal.removeEventListener('abort',stop);
+    signal.addEventListener('abort',stop,{once:true});
+    const form=new FormData();form.set('file',file);request.send(form);
+  });
 }
 const amount = new Intl.NumberFormat('ru-RU');
 export const rub = (value: string | number) => amount.format(Number(value)) + ' ₽';

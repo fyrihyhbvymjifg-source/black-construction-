@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { deliverNext, handleUpdate, scheduleStats, TelegramError, type TelegramCall } from '../server/bot.js';
-import { form, owner,deputy,other,setup,signed } from './helpers.js';
+import { botConfig, form, owner,deputy,other,setup,signed } from './helpers.js';
 
 test('PostgreSQL: доступ, стройки, премии, Telegram и аудит', async t => {
   const { call,pool,close } = await setup();
@@ -76,7 +76,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal((await pool.query("SELECT count(*) FROM outbox WHERE kind='report'")).rows[0].count,'1');
   });
   await t.test('Telegram получает альбом и кнопки в нужной теме, повтор попытки не загружает альбом', async () => {
-    await deliverNext(pool,send); await deliverNext(pool,send);
+    await deliverNext(pool,send,botConfig); await deliverNext(pool,send,botConfig);
     const album = events[0].payload as FormData;
     assert.equal(events[0].method,'sendMediaGroup'); assert.equal(album.get('message_thread_id'),'13');
     const media = JSON.parse(String(album.get('media'))) as { media:string }[];
@@ -87,7 +87,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     const stored = await pool.query('SELECT bytes,telegram_file_id FROM evidence WHERE report_id=$1', [first]);
     assert.ok(stored.rows.every(row=>row.bytes===null && row.telegram_file_id));
     await pool.query("UPDATE outbox SET available_at=now() WHERE kind='report'");
-    await deliverNext(pool,send);
+    await deliverNext(pool,send,botConfig);
     assert.equal(events.filter(item=>item.method==='sendMediaGroup').length,1);
     assert.match(JSON.stringify(events.at(-1)?.payload),new RegExp('a:'+first+':1'));
     assert.match(JSON.stringify(events.at(-1)?.payload),/Nick_Name.*Банковский счёт/);
@@ -107,7 +107,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'1');
     assert.equal((await expect(call('/dashboard',deputy))).reports[0].ended_at,before);
     assert.equal((await expect(call('/dashboard'))).total.accrued,'450000');
-    for(let i=0;i<20 && await deliverNext(pool,send);i++) {}
+    for(let i=0;i<20 && await deliverNext(pool,send,botConfig);i++) {}
     assert.ok(events.some(({method,payload})=>method==='editMessageText' &&
       !(payload instanceof FormData) && String(payload.text).includes('Принят и учтён в прибыли')));
   });
@@ -117,7 +117,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal((await expect(call('/dashboard'))).total.paid,'0');
     await Promise.all([expect(action('/payouts/'+first+'/pay',{})),expect(action('/payouts/'+first+'/pay',{}))]);
     assert.equal((await expect(call('/dashboard',deputy))).total.paid,'450000');
-    for (let i=0;i<20 && await deliverNext(pool,send);i++) {}
+    for (let i=0;i<20 && await deliverNext(pool,send,botConfig);i++) {}
     const payoutMessages = events.filter(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===14);
     assert.equal(payoutMessages.length,2);
   });
@@ -161,7 +161,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     await scheduleStats(pool,monday);await scheduleStats(pool,monday);
     const result = await pool.query("SELECT data->>'days' AS days FROM outbox WHERE kind='stats' ORDER BY id");
     assert.deepEqual(result.rows.map(row=>row.days),['1','7']);
-    for (let i=0;i<20 && await deliverNext(pool,send);i++) {}
+    for (let i=0;i<20 && await deliverNext(pool,send,botConfig);i++) {}
     assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Ежедневная')));
     assert.ok(events.some(({payload})=> !(payload instanceof FormData) && payload.message_thread_id===15 && String(payload.text).startsWith('Еженедельная')));
   });
@@ -236,13 +236,15 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   const send: TelegramCall = async (method,payload) => {
     captured.push({method,payload}); return undefined as never;
   };
-  await deliverNext(pool,send);
+  await deliverNext(pool,send,botConfig);
   assert.equal(captured.length,1);
   assert.equal(captured[0].method,'sendMessage');
   assert.match(JSON.stringify(captured[0].payload),/reply_parameters.*311/);
   assert.match(JSON.stringify(captured[0].payload),/Сумма за стройку: 250/);
   assert.doesNotMatch(JSON.stringify(captured[0].payload),/999|Баланс/);
-  await deliverNext(pool,send);
+  await deliverNext(pool,send,botConfig);
+  assert.match(JSON.stringify(captured[1].payload),new RegExp('report='+native.id));
+  await deliverNext(pool,send,botConfig);
   assert.deepEqual(captured.filter(event=>event.method==='deleteMessage').map(event=>(event.payload as {message_id:number}).message_id),
     [309,9001,9002]);
   assert.equal((await pool.query('SELECT count(*) FROM telegram_report_prompts')).rows[0].count,'0');
@@ -251,7 +253,7 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     update_id:710,callback_query:{id:'approve',from:{id:owner},data:'a:'+native.id+':1',
       message:{chat:{id:group,type:'supergroup'},message_id:318,text:(captured[0].payload as {text:string}).text}},
   });
-  for(let i=0;i<20 && await deliverNext(pool,send);i++) {}
+  for(let i=0;i<20 && await deliverNext(pool,send,botConfig);i++) {}
   const withStatus = captured.find(event=>event.method==='editMessageText');
   assert.match(JSON.stringify(withStatus?.payload),/Общая сумма: 250.*Принят и учтён в прибыли/);
   const totals = (await (await call('/dashboard')).json()).total;

@@ -74,11 +74,11 @@ export function Chart({ data, days, setDays }: { data?: Dashboard; days: number;
             const ratio = (event.clientX - rect.left) / rect.width;
             setSelected(Math.max(0, Math.min(points.length-1, Math.round((ratio*600-12)/576*(points.length-1)))));
           }}>
-          <defs><linearGradient id="chart-area" x1="0" x2="0" y1="0" y2="1"><stop stopColor="#46adff" stopOpacity=".24"/><stop offset="1" stopColor="#46adff" stopOpacity="0"/></linearGradient></defs>
+          <defs><linearGradient id="chart-area" x1="0" x2="0" y1="0" y2="1"><stop stopColor="var(--accent)" stopOpacity=".26"/><stop offset="1" stopColor="var(--accent)" stopOpacity="0"/></linearGradient></defs>
           {[15,45.5,76,106.5,137].map(value => <line key={value} x1="0" y1={value} x2="600" y2={value} className="chart-grid"/>)}
           {line && <><path d={line + ` L ${x(points.length-1)} 137 L 12 137 Z`} fill="url(#chart-area)"/>
             <motion.path key={days + line} d={line} className="chart-line" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength:1 }} transition={{ duration:.65 }}/></>}
-          {hover && <><line x1={x(hoverIndex)} x2={x(hoverIndex)} y1="15" y2="137" className="chart-hover"/><circle cx={x(hoverIndex)} cy={y(hover.value)} r="5" fill="#7bc5ff"/></>}
+          {hover && <><line x1={x(hoverIndex)} x2={x(hoverIndex)} y1="15" y2="137" className="chart-hover"/><circle cx={x(hoverIndex)} cy={y(hover.value)} r="5" fill="var(--accent)"/></>}
         </svg>
         {!hasActivity && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>{data ? 'За этот период ещё нет одобренных отчётов' : 'Данные доступны после входа'}</span></div>}
         {hover && <output className="plot-tooltip" style={{ left: Math.max(13,Math.min(87, x(hoverIndex)/6)) + '%' }}>{new Date(hover.day+'T00:00:00Z').toLocaleDateString('ru-RU', {day:'2-digit',month:'short',timeZone:'UTC'})} · {rub(hover.value)}</output>}

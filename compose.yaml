@@ -25,6 +25,7 @@ services:
       OWNER_ID: ${OWNER_ID:?Set OWNER_ID}
       DATABASE_URL: postgresql://construction:${DB_PASSWORD:?Set DB_PASSWORD}@db:5432/construction
       PUBLIC_URL: https://${SERVICE_DOMAIN:?Set SERVICE_DOMAIN}/
+      GROUP_INVITE_URL: ${GROUP_INVITE_URL:-}
       PORT: 3000
   https:
     image: caddy:2-alpine

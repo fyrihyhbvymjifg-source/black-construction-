@@ -15,6 +15,7 @@ import { Problem } from '../server/auth.js';
 export const owner = 10101;
 export const deputy = 20202;
 export const other = 30303;
+export const botConfig = {OWNER_ID:String(owner),PUBLIC_URL:'https://example.com/'};
 const testKey = randomUUID();
 export function signed(id: number, at = Math.floor(Date.now()/1000), firstName = 'Алексей') {
   const values = { auth_date: String(at), query_id: 'signed-test', user: JSON.stringify({id, first_name:firstName}) };

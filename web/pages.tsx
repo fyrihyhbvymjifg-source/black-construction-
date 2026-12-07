@@ -1,4 +1,6 @@
-import { ActivityCalendar, Applications, CopyValue, DebtBoard, EvidenceGallery, Ranking, TransferHistory } from './workbench.js';
+import { ActivityCalendar, Applications, Bonuses, CopyValue, DebtBoard, EvidenceGallery, Ranking, TransferHistory } from './workbench.js';
+import { ContestSettingsPanel } from './contest.js';
+import { ReportHistoryPanel } from './operations.js';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, ClipboardList, Clock3, Landmark, Settings2, TrendingUp, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
@@ -25,13 +27,13 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
     profit:{icon:TrendingUp,label:'Общая прибыль',note:'Доход минус аренда и премии',value:revenue-rent-accrued,tone:'gold',
       rows:[['Оборот',revenue],['Аренда',rent],['Начислено премий',accrued]]},
     revenue:{icon:Landmark,label:'Оборот компании',note:'Доход по одобренным стройкам',value:revenue,tone:'blue',
-      rows:[['Высокие стройки',(total?.high ?? 0)*(data?.rates.high.revenue ?? 0)],['Средние стройки',(total?.medium ?? 0)*(data?.rates.medium.revenue ?? 0)]]},
+      rows:[['Высокие стройки',Number(data?.rateBreakdown?.high_revenue??0)],['Средние стройки',Number(data?.rateBreakdown?.medium_revenue??0)]]},
     treasury:{icon:Wallet,label:'Казна компании',note:'Доход минус аренда и выплаты',value:revenue-rent-paid,tone:'green',
       rows:[['Оборот',revenue],['Аренда',rent],['Выплачено в игре',paid],['Осталось выплатить',accrued-paid]]},
     owed:{icon:Banknote,label:personal?'Ожидает выплаты':'К выплате',note:personal?'Начисленные премии к выплате':'Долг перед заместителями',value:accrued-paid,tone:'blue',
       rows:[['Начислено премий',accrued],['Выплачено в игре',paid]]},
     accrued:{icon:TrendingUp,label:'Начислено премий',note:'По одобренным отчётам',value:accrued,tone:'gold',
-      rows:[['Высокие стройки',(total?.high ?? 0)*(data?.rates.high.premium ?? 0)],['Средние стройки',(total?.medium ?? 0)*(data?.rates.medium.premium ?? 0)]]},
+      rows:[['Высокие стройки',Number(data?.rateBreakdown?.high_accrued??0)],['Средние стройки',Number(data?.rateBreakdown?.medium_accrued??0)]]},
     paid:{icon:Banknote,label:'Выплачено',note:'Подтверждено в игре',value:paid,tone:'green',
       rows:[['Начислено премий',accrued],['Осталось выплатить',accrued-paid]]},
   } satisfies Record<FinanceMetric,{icon:typeof TrendingUp;label:string;note:string;value:number;tone:string;rows:[string,number][]}>;
@@ -53,7 +55,7 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
       </div>
     </Modal>}
     {personal && <Panel title={active ? 'Черновик отчёта' : 'Отчёт о стройке'} subtitle={active ? 'Черновик можно отправить с двумя скриншотами' : 'После стройки приложите два скриншота'}
-      action={<button className="primary" onClick={active ? () => select(active) : take}>{active ? 'Продолжить отчёт' : 'Подать отчёт'}<ArrowRight size={17}/></button>}>
+      action={<button className="primary" onClick={take}>{active ? 'Продолжить отчёт' : 'Подать отчёт'}<ArrowRight size={17}/></button>}>
     </Panel>}
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
     <Panel title="Последние отчёты" subtitle="Статусы и история строительных работ" action={<button className="text-button" onClick={openReports}>Все отчёты <ArrowRight size={17}/></button>}>
@@ -64,8 +66,11 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
   </>;
 }
 
-export function ReportDialog({ report, data, close, refresh, next, edit }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh;next?:()=>Promise<void>;edit?:()=>void}) {
+export function ReportDialog({ report, data, close, refresh, next, edit, openReport }: {
+  report:Report;data:Dashboard;close:()=>void;refresh:Refresh;next?:()=>Promise<void>;edit?:()=>void;openReport?:(id:string)=>void;
+}) {
   const owner = data.actor.role === 'owner';
+  const canReview=owner || Boolean(data.actor.reviewer && data.actor.id!==report.deputy_id);
   const [decision,setDecision] = useState('approved');
   const [note,setNote]=useState('');
   const [undo,setUndo]=useState(false);
@@ -78,19 +83,31 @@ export function ReportDialog({ report, data, close, refresh, next, edit }: {repo
       {owner&&<><div><dt>Доход</dt><dd>{rub(report.revenue??data.rates[report.kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(report.rent??data.rates[report.kind].rent)}</dd></div><div><dt>{report.status==='approved'?'Учтённая чистая прибыль':'Прибыль после одобрения'}</dt><dd>{rub(Number(report.revenue??data.rates[report.kind].revenue)-Number(report.rent??data.rates[report.kind].rent)-Number(report.premium??data.rates[report.kind].premium))}</dd></div></>}
       {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
       <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? data.rates[report.kind].premium)}</dd></div>
+      {report.contest_entry && report.status==='approved' && <div><dt>Баллы конкурса</dt><dd>{report.contest_verified?(report.kind==='high'?2:1):0}</dd></div>}
     </dl>
     <EvidenceGallery id={report.id} hasEnd={report.has_end}/>
     <div className="finance-links"><CopyValue value={report.account} label="Копировать счёт"/>{(report.source_chat||report.telegram_chat)?.startsWith('-100') && (report.source_message||report.telegram_message) && <a className="secondary" href={'https://t.me/c/'+(report.source_chat||report.telegram_chat)!.slice(4)+'/'+(report.source_message||report.telegram_message)} target="_blank" rel="noreferrer">Открыть в группе ↗</a>}</div>
-    {!owner && report.status==='submitted' && <button className="primary" onClick={edit}>Исправить до проверки</button>}
+    {!canReview && report.status==='submitted' && <button className="primary" onClick={edit}>Исправить до проверки</button>}
     {report.comment && <p className="report-note">{report.comment}</p>}
     {report.review_note && <Notice>{report.review_note}</Notice>}
-    {owner && report.status === 'submitted' && <ActionForm label={decision==='approved'?'Одобрить и начислить премию':'Сохранить решение'} submit={async form => {
-      const result = await api<{message:string}>('/reports/'+report.id+'/review','POST',{decision,version:report.version,note:String(form.get('note'))});
+    <ReportHistoryPanel report={report} timezone={data.company.timezone} open={canReview?openReport:undefined}/>
+    {canReview && report.status === 'submitted' && <ActionForm label={decision==='approved'?'Одобрить и начислить премию':'Сохранить решение'} submit={async form => {
+      const result = await api<{message:string}>('/reports/'+report.id+'/review','POST',{
+        decision,version:report.version,note:String(form.get('note')),contestVerified:form.has('contestVerified'),
+        photoNotes:{start:String(form.get('startNote')??''),end:String(form.get('endNote')??'')},
+      });
       await refresh(result.message);if(advance&&next)await next();else close();
     }}>
       <label>Решение<select value={decision} onChange={event=>setDecision(event.target.value)}><option value="approved">Одобрить</option><option value="revision">На доработку</option><option value="rejected">Отклонить</option></select></label>
       <div className="reason-buttons">{['Не видно завершения','Неверный счёт','Нечитаемый скрин'].map(reason=><button type="button" className="secondary" key={reason} onClick={()=>{setDecision('revision');setNote(reason);}}>{reason}</button>)}</div>
       <label>Комментарий заместителю<textarea name="note" value={note} onChange={e=>setNote(e.target.value)} maxLength={500} rows={2}/></label>
+      <details className="history-item"><summary>Замечания к скриншотам</summary>
+        <label>К фото начала<textarea name="startNote" maxLength={350} rows={2}/></label>
+        <label>К фото завершения<textarea name="endNote" maxLength={350} rows={2}/></label>
+      </details>
+      {report.contest_entry && decision==='approved' && <label className="checkbox"><input type="checkbox" name="contestVerified"/>
+        На обоих скриншотах видно /time. Начислить {report.kind==='high'?2:1} б. в зачёт конкурса
+      </label>}
       {next&&<label className="checkbox"><input type="checkbox" checked={advance} onChange={e=>setAdvance(e.target.checked)}/> После решения открыть следующий отчёт</label>}
     </ActionForm>}
     {owner && report.status==='approved' && !Number(report.paid_amount??0) && !report.paid_at && <>
@@ -120,7 +137,7 @@ export function Payments({ data, select, refresh, page, setPage }: {data:Dashboa
         await refresh(payment.authorized_at?'Выплата подтверждена':'Выплата разрешена');setPayment(null);
       }}>{payment.authorized_at && <label className="checkbox"><input type="checkbox" required/> Деньги переведены заместителю в игре</label>}</ActionForm>
     </Modal>}
-  </Panel><TransferHistory key={data.serverTime} timezone={data.company.timezone}/></>;
+  </Panel><Bonuses timezone={data.company.timezone}/><TransferHistory key={data.serverTime} timezone={data.company.timezone}/></>;
 }
 
 function useResource<T>(path: string) {
@@ -191,24 +208,26 @@ export function Team({ timezone, notify }: {timezone:string;notify:(message:stri
 export function SettingsPage({ refresh }: {refresh:Refresh}) {
   const {value,error,reload} = useResource<Settings>('/owner/settings');
   if (!value) return <ResourceState error={error}/>;
-  return <Panel title="Компания и Telegram" subtitle="Темы группы и расписание сводок" action={<Settings2 size={20} className="muted"/>}>
+  return <><Panel title="Компания и Telegram" subtitle="Приглашения, темы группы и расписание сводок" action={<Settings2 size={20} className="muted"/>}>
     <ActionForm key={[value.group_id,value.reports_topic,value.payments_topic,value.stats_topic].join(':')} submit={async form => {
       const read = (key:string)=>String(form.get(key)??'').trim();
       const topic = (key:string)=>read(key)?Number(read(key)):null;
-      await api('/owner/settings','PUT',{name:read('name'),timezone:read('timezone'),groupId:read('group')||null,
+      await api('/owner/settings','PUT',{name:read('name'),timezone:read('timezone'),groupId:read('group')||null,groupInviteUrl:read('invite'),
         reportsTopic:topic('reports'),paymentsTopic:topic('payments'),statsTopic:topic('stats'),statsHour:Number(read('hour'))});
       await refresh('Настройки сохранены');
     }}>
       <label>Название компании<input name="name" defaultValue={value.name} maxLength={60} required/></label>
       <label>Часовой пояс<input name="timezone" defaultValue={value.timezone} required placeholder="Europe/Moscow"/></label>
       <label>ID группы<input name="group" defaultValue={value.group_id??''} placeholder="-100…" pattern="-[0-9]{1,16}"/></label>
+      <label>Ссылка-приглашение в группу<input name="invite" type="url" defaultValue={value.group_invite_url} placeholder="https://t.me/+…" maxLength={155}/></label>
+      <p className="muted">Бот отправит ссылку в личном сообщении после одобрения заявки. Пустое поле отключает приглашения.</p>
       <p className="muted">Отправьте /id боту в нужной теме. Для автоматического создания выдайте боту право «Управление темами». Сводки и выплаты не отправляются в General.</p>
       <div className="form-grid">{([['reports','Отчёты',value.reports_topic],['payments','Выплаты',value.payments_topic],['stats','Сводки',value.stats_topic]] as const).map(([key,title,topic])=>
         <label key={key}>Тема «{title}»<input name={key} type="number" min="1" defaultValue={topic??''}/></label>)}</div>
       <label>Час сводки (0–23)<input name="hour" type="number" min="0" max="23" required defaultValue={value.stats_hour}/></label>
     </ActionForm>
     <div className="topic-setup"><ActionForm label="Создать и подключить темы Telegram" submit={async()=>{await api('/owner/topics','POST',{});await reload();await refresh('Темы подключены');}}><p className="muted">Сначала сохраните ID группы. Бот создаст только недостающие темы, уже назначенные сохранит.</p></ActionForm></div>
-  </Panel>;
+  </Panel><ContestSettingsPanel settings={value.contest_settings} refresh={refresh}/></>;
 }
 
 const detailLabels: Record<string,string> = {
