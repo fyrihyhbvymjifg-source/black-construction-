@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import { deliverNext, handleUpdate, type TelegramCall } from '../server/bot.js';
+import { deliverNext, handleUpdate, TelegramError, type TelegramCall } from '../server/bot.js';
 import { scheduleOperations } from '../server/operations.js';
 import { botConfig, deputy, form, other, owner, setup } from './helpers.js';
 
@@ -186,4 +186,43 @@ test('Настраиваемая анкета, пробный срок и при
   const profile=(await (await call('/dashboard',other)).json()).profile;
   assert.equal(profile.trial_goal,2);
   assert.ok(profile.trial_until);
+});
+
+
+test('После одобрения бот отправляет сохранённое приглашение, если не может создать индивидуальное',async t=>{
+  const {pool,call,close}=await setup();t.after(close);
+  const groupInviteUrl='https://t.me/+FallbackInvite';
+  const config={...botConfig,GROUP_INVITE_URL:'https://t.me/+EnvironmentInvite'};
+  const settings={name:'BLACK CONSTRUCTION',timezone:'Europe/Moscow',groupId:'-1001111222',
+    reportsTopic:13,paymentsTopic:14,statsTopic:15,statsHour:20};
+  assert.equal((await call('/owner/operations',owner,'PUT',{oneUseInvite:true})).status,200);
+
+  const attempts:string[]=[];
+  const notices:{chat_id:string;reply_markup?:{inline_keyboard:{url:string}[][]}}[]=[];
+  const send:TelegramCall=async(method,payload)=>{
+    if(method==='createChatInviteLink') {
+      attempts.push(method);
+      throw new TelegramError(403,undefined,'Forbidden');
+    }
+    if(method==='sendMessage') notices.push(payload as typeof notices[number]);
+    return undefined as never;
+  };
+
+  for(const [member,nickname,groupId,saved] of [
+    [deputy,'Fallback_Builder',settings.groupId,groupInviteUrl],
+    [other,'Groupless_Builder',null,groupInviteUrl],
+    [40404,'No_Invite_Builder',settings.groupId,''],
+  ] as const) {
+    assert.equal((await call('/owner/settings',owner,'PUT',{...settings,groupId,groupInviteUrl:saved})).status,200);
+    const application=randomUUID();
+    await pool.query("INSERT INTO applications(id,telegram_id,nickname,experience,availability) VALUES($1,$2,$3,'Опыт','Доступность')",
+      [application,String(member),nickname]);
+    assert.equal((await call('/owner/applications/'+application,owner,'POST',{accept:true})).status,200);
+    assert.equal(await deliverNext(pool,send,config),true);
+  }
+  assert.equal(attempts.length,2);
+  assert.deepEqual(notices.map(row=>[row.chat_id,row.reply_markup?.inline_keyboard[0][0].url]),
+    [[String(deputy),groupInviteUrl],[String(other),groupInviteUrl],['40404',undefined]]);
+  const delivery=await pool.query("SELECT delivery_result FROM outbox WHERE kind='personal' ORDER BY id");
+  assert.deepEqual(delivery.rows.map(row=>row.delivery_result),['sent','sent','invite_failed']);
 });

@@ -494,7 +494,8 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
             if(!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;
           }
         }
-        const invite = data.invite && (preferences.oneUseInvite ? event.progress?.invite : settings.group_invite_url ?? config.GROUP_INVITE_URL);
+        const savedInvite=settings.group_invite_url ?? config.GROUP_INVITE_URL;
+        const invite=data.invite && ((preferences.oneUseInvite && event.progress?.invite) || savedInvite);
         const button = invite ? {text:'Вступить в группу компании',url:invite}
           : data.id ? cabinetButton(config.PUBLIC_URL,'Открыть отчёт','reports',data.id) : undefined;
         const text=data.invite && preferences.onboarding ? data.text+'\n\n'+preferences.onboarding : data.text;

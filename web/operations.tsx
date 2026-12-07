@@ -95,7 +95,7 @@ function OpsSettings() {
       <label className="checkbox"><input type="checkbox" name="normNotice" defaultChecked={value.normNotice}/> Поздравление с выполнением нормы</label>
       <label className="checkbox"><input type="checkbox" name="contestReminders" defaultChecked={value.contestReminders}/> Напоминания о финише конкурса</label>
       <label className="checkbox"><input type="checkbox" name="oneUseInvite" defaultChecked={value.oneUseInvite}/> Индивидуальное приглашение на 24 часа с отзывом после вступления</label>
-      <p className="muted">Для индивидуальных ссылок бот должен быть администратором группы с правом приглашать участников.</p>
+      <p className="muted">Для индивидуальных ссылок боту нужно право приглашать участников. Если Telegram не выдаст такую ссылку, бот отправит ссылку из настроек компании.</p>
       <label>Памятка новому заместителю<textarea name="onboarding" maxLength={1200} defaultValue={value.onboarding}/></label>
       <label className="checkbox"><input type="checkbox" name="standardApplicationQuestions" defaultChecked={value.standardApplicationQuestions}/> Задавать стандартные вопросы об опыте и графике</label>
       <label>Свои вопросы анкеты, до 4 строк<textarea name="questions" maxLength={484} defaultValue={value.questions.join('\n')}/></label>

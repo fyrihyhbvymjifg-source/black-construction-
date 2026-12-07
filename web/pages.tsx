@@ -155,7 +155,7 @@ export function SettingsPage({ refresh }: {refresh:Refresh}) {
       <label>Часовой пояс<input name="timezone" defaultValue={value.timezone} required placeholder="Europe/Moscow"/></label>
       <label>ID группы<input name="group" defaultValue={value.group_id??''} placeholder="-100…" pattern="-[0-9]{1,16}"/></label>
       <label>Ссылка-приглашение в группу<input name="invite" type="url" defaultValue={value.group_invite_url} placeholder="https://t.me/+…" maxLength={155}/></label>
-      <p className="muted">Бот отправит ссылку в личном сообщении после одобрения заявки. Пустое поле отключает приглашения.</p>
+      <p className="muted">Ссылка для личного сообщения после одобрения заявки. Если включены индивидуальные приглашения, эта ссылка используется, когда Telegram не может выдать индивидуальную.</p>
       <p className="muted">Отправьте /id боту в нужной теме. Для автоматического создания выдайте боту право «Управление темами». Сводки и выплаты не отправляются в General.</p>
       <div className="form-grid">{([['reports','Отчёты',value.reports_topic],['payments','Выплаты',value.payments_topic],['stats','Сводки',value.stats_topic]] as const).map(([key,title,topic])=>
         <label key={key}>Тема «{title}»<input name={key} type="number" min="1" defaultValue={topic??''}/></label>)}</div>
