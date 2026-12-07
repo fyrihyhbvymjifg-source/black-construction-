@@ -6,13 +6,13 @@ import { actorFor, completedReport, cooldownPattern, transaction, type Kind, typ
 export const reportForm = [
   'Отчёт о стройке',
   '1. Nick_Name: ваш игровой ник',
-  '2. Банковский счёт: 330772',
-  '3. Стройка: Средняя',
+  '2. Банковский счёт: ___',
+  '3. Стройка: ___',
   '4. Сумма за стройку: рассчитает бот',
   '5. Общая сумма: рассчитает бот',
-  '6. Окончание КД: 15:51',
+  '6. Окончание КД: ___',
   '',
-  'Добавьте два фото одним альбомом. Премию и общую сумму я посчитаю сам.',
+  'Впишите свой счёт, тип стройки и время КД в формате ЧЧ:ММ. Добавьте два фото одним альбомом.',
 ].join('\n');
 
 type Details = { account: string; kind: Kind; cooldown: string };
@@ -40,8 +40,8 @@ function parseDetails(text: string): Details | string | undefined {
   if (!account && !construction && !time) return undefined;
   const kind = /^высок/iu.test(construction) ? 'high' : /^средн/iu.test(construction) ? 'medium' : null;
   const cooldown = time.replace(/^(\d):/, '0$1:');
-  if (!/^\d{1,32}$/.test(account) || !kind || !cooldownPattern.test(cooldown)) {
-    return 'Проверьте банковский счёт, тип стройки и окончание КД. Пример времени: 15:51.';
+  if (!account || account.length > 64 || /^[_—–-]+$/u.test(account) || !kind || !cooldownPattern.test(cooldown)) {
+    return 'Проверьте банковский счёт, тип стройки и окончание КД. Время укажите в формате ЧЧ:ММ.';
   }
   return { account, kind, cooldown };
 }

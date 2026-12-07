@@ -109,7 +109,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.post(['/reports/complete','/reports/:id/complete'], (_req,res,next) => { requireRole(res.locals.actor,'deputy');next(); },
     uploads.fields([{name:'start',maxCount:1},{name:'end',maxCount:1}]), async (req,res) => {
       const data = z.object({requestId:id,kind:z.enum(['high','medium']),
-        account:z.string().trim().regex(/^\d{1,32}$/),cooldown:z.string().regex(cooldownPattern)}).parse(req.body);
+        account:text(64).refine(value=>!/^[_—–-]+$/u.test(value)),cooldown:z.string().regex(cooldownPattern)}).parse(req.body);
       const previous = req.params.id === undefined ? undefined : {id:id.parse(req.params.id),version:version.parse(req.body.version)};
       const [first,second] = await Promise.all([screenshot(req,'start',true),screenshot(req,'end',true)]);
       const firstHash = createHash('sha256').update(first.bytes).digest('hex');

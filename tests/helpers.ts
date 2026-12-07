@@ -70,7 +70,10 @@ export async function setup() {
       if (!bytes) throw new Problem(404, 'Скриншот не найден.');
       return bytes;
     },
-  },async <T>(_method: string,payload:unknown)=>{telegramMessages.push(payload);return undefined as T;}).listen(0,'127.0.0.1');
+  },async <T>(method: string,payload:unknown)=>{
+    telegramMessages.push(payload);
+    return (method==='sendMessage' ? {message_id:9000+telegramMessages.length} : undefined) as T;
+  }).listen(0,'127.0.0.1');
   await once(server,'listening');
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   async function call(path: string, id = owner, method = 'GET', body?: object, init?: string) {

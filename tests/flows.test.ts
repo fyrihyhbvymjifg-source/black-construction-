@@ -216,8 +216,10 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     photo:[{file_id:'telegram-file-'+n,file_unique_id:'unique-'+n}],
   }}));
   assert.equal((await webhook(text,false)).status,403);
-  assert.equal((await webhook({update_id:699,message:{...base,message_id:309,text:'/report@BlackConstructionManagerBot'}})).status,204);
+  assert.equal((await webhook({update_id:699,message:{...base,message_id:309,text:'/отчёт@BlackConstructionManagerBot'}})).status,204);
   assert.match(JSON.stringify(telegramMessages.at(-1)),/Добавьте два фото/);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/Банковский счёт: ___.*Окончание КД: ___/);
+  assert.doesNotMatch(JSON.stringify(telegramMessages.at(-1)),/330772|15:51/);
   assert.equal((await webhook(text)).status,204);
   assert.match(JSON.stringify(telegramMessages.at(-1)),/Форма получена/);
   assert.equal((await webhook(photos[0])).status,204);
@@ -239,6 +241,10 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   assert.match(JSON.stringify(captured[0].payload),/reply_parameters.*311/);
   assert.match(JSON.stringify(captured[0].payload),/Сумма за стройку: 250/);
   assert.doesNotMatch(JSON.stringify(captured[0].payload),/999|Баланс/);
+  await deliverNext(pool,send);
+  assert.deepEqual(captured.filter(event=>event.method==='deleteMessage').map(event=>(event.payload as {message_id:number}).message_id),
+    [309,9001,9002]);
+  assert.equal((await pool.query('SELECT count(*) FROM telegram_report_prompts')).rows[0].count,'0');
 
   await handleUpdate(pool,send,{OWNER_ID:String(owner),PUBLIC_URL:'https://example.com'},{
     update_id:710,callback_query:{id:'approve',from:{id:owner},data:'a:'+native.id+':1',
@@ -249,7 +255,7 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   const totals = (await (await call('/dashboard')).json()).total;
   assert.equal(Number(totals.revenue)-Number(totals.accrued),250000);
 
-  const entries = {requestId:randomUUID(),account:'330772',kind:'high',cooldown:'22:05'};
+  const entries = {requestId:randomUUID(),account:'Мой игровой банк 330772',kind:'high',cooldown:'22:05'};
   const attachments = {start:'#13b03c',end:'#6d53ff'};
   const first = await post('/reports/complete',await form(entries,attachments),deputy);
   const second = await post('/reports/complete',await form(entries,attachments),deputy);
@@ -270,4 +276,12 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     assert.equal((await webhook(update)).status,204);
   }
   assert.equal((await pool.query("SELECT count(*) FROM reports WHERE cooldown='16:52'")).rows[0].count,'1');
+  for (const [user,command,expected] of [
+    [owner,'/start',/view=review.*view=payments.*view=team.*view=settings/],
+    [deputy,'/start',/flow=construction.*view=payments.*view=reports/],
+    [deputy,'/отчет',/flow=construction/],
+  ] as const) {
+    assert.equal((await webhook({update_id:800,message:{from:{id:user},chat:{id:user,type:'private'},text:command}})).status,204);
+    assert.match(JSON.stringify(telegramMessages.at(-1)),expected);
+  }
 });

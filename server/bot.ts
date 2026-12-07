@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Problem } from './auth.js';
 import type { Config } from './config.js';
-import { audit, company, decisions, deputyDebt, enqueue, rates, reportSelect, review, summarySql, transaction, type Image, type Kind, type TelegramPhoto } from './domain.js';
+import { actorFor, audit, company, decisions, deputyDebt, enqueue, rates, reportSelect, review, summarySql, transaction, type Image, type Kind, type TelegramPhoto } from './domain.js';
 import { collectGroupReport, reportForm } from './group-reports.js';
 
 type Payload = Record<string, unknown> | FormData;
@@ -93,6 +93,21 @@ export function authenticWebhook(token: string, header?: string) {
   return timingSafeEqual(Buffer.from(header),Buffer.from(webhookSecret(token)));
 }
 
+async function rememberReportPrompts(pool: Pool, chat: string, topic: number, author: number, ids: number[]) {
+  if (!ids.length) return;
+  await pool.query(`INSERT INTO telegram_report_prompts(chat_id,topic_id,author_id,message_id)
+    SELECT $1,$2,$3,unnest($4::int[])
+    WHERE EXISTS (SELECT 1 FROM company WHERE group_id=$1 AND coalesce(reports_topic,0)=$2)
+    ON CONFLICT DO NOTHING`, [chat,topic,String(author),ids]);
+}
+
+function cabinetButton(publicUrl: string, label: string, view?: string) {
+  const url = new URL(publicUrl);
+  if (view === 'construction') url.searchParams.set('flow','construction');
+  else if (view) url.searchParams.set('view',view);
+  return { text:label, web_app:{url:url.href} };
+}
+
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
   const button = update.callback_query;
   if (button) {
@@ -133,24 +148,31 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   }
   const msg = update.message;
   if (!msg?.from) return;
-  const command = (msg.text ?? '').trim().split(/\s/)[0].split('@')[0];
+  const command = (msg.text ?? '').trim().split(/\s/)[0].split('@')[0].toLowerCase().replaceAll('ё','е');
+  const reportCommand = command === '/отчет' || command === '/report';
   const destination = target(msg.chat.id, msg.message_thread_id);
   const group = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
-  if (group && command === '/report') {
-    await send('sendMessage', { ...destination, text: reportForm,
+  const topic = msg.message_thread_id === 1 ? 0 : (msg.message_thread_id ?? 0);
+  if (group && reportCommand) {
+    const prompt = await send<{message_id?:number}>('sendMessage', { ...destination, text: reportForm,
       reply_markup: { inline_keyboard: [[{ text:'Открыть форму в боте', url:'https://t.me/BlackConstructionManagerBot?start=report' }]] },
     });
+    const ids = [msg.message_id,prompt?.message_id].filter((id):id is number=>typeof id==='number' && id>0);
+    await rememberReportPrompts(pool,String(msg.chat.id),topic,msg.from.id,ids);
     return;
   }
   if (group && msg.message_id && !command.startsWith('/')) {
     const photo = msg.photo?.at(-1);
     const reply = await collectGroupReport(pool,config.OWNER_ID,{
-      chat:String(msg.chat.id), topic:msg.message_thread_id === 1 ? 0 : (msg.message_thread_id ?? 0),
+      chat:String(msg.chat.id), topic,
       sender:msg.from.id,messageId:msg.message_id,text:msg.caption ?? msg.text,albumId:msg.media_group_id,
       photo:photo && {fileId:photo.file_id,uniqueId:photo.file_unique_id},
     });
-    if (reply) await send('sendMessage',{...destination,text:reply,
-      reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+    if (reply) {
+      const prompt = await send<{message_id?:number}>('sendMessage',{...destination,text:reply,
+        reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      if (prompt?.message_id) await rememberReportPrompts(pool,String(msg.chat.id),topic,msg.from.id,[prompt.message_id]);
+    }
     return;
   }
   if (command === '/id' && (msg.chat.type === 'private' || String(msg.from.id) === config.OWNER_ID)) {
@@ -179,19 +201,35 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     });
     await send('sendMessage', { ...destination, text: message });
   }
-  if ((command === '/report' || command === '/start' && msg.text?.split(/\s+/)[1] === 'report') && msg.chat.type === 'private') {
-    const url = new URL(config.PUBLIC_URL);
-    url.searchParams.set('flow', 'construction');
-    await send('sendMessage', {
-      ...destination, text: 'Закончили стройку? Откройте форму и приложите два скриншота.',
-      reply_markup: { inline_keyboard: [[{ text: 'Открыть форму отчёта', web_app: { url: url.href } }]] },
-    });
-    return;
-  }
-  if (command === '/start' && msg.chat.type === 'private') {
-    await send('sendMessage', {
-      ...destination, text: `BLACK CONSTRUCTION\nУправление строительной компанией в BLACK RUSSIA.\n\nВаш Telegram ID: ${msg.from.id}`,
-      reply_markup: { inline_keyboard: [[{ text: 'Открыть BLACK CONSTRUCTION', web_app: { url: config.PUBLIC_URL } }]] },
+  if (msg.chat.type === 'private' && (reportCommand || command === '/start' || command === '/help')) {
+    const reportLink = reportCommand || msg.text?.trim().split(/\s+/)[1] === 'report';
+    const button = (label:string,view?:string) => cabinetButton(config.PUBLIC_URL,label,view);
+    let role;
+    try {
+      role = (await actorFor(pool,{id:String(msg.from.id),name:''},config.OWNER_ID)).role;
+    } catch (error) {
+      if (!(error instanceof Problem)) throw error;
+      await send('sendMessage',{...destination,text:`🏗 BLACK CONSTRUCTION\n\n${error.message}\nВаш Telegram ID: ${msg.from.id}`});
+      return;
+    }
+    if (reportLink && role === 'deputy') {
+      await send('sendMessage', { ...destination, text:'Закончили стройку? Откройте форму и приложите два скриншота.',
+        reply_markup:{inline_keyboard:[[button('📝 Подать отчёт','construction')]]},
+      });
+      return;
+    }
+    const owner = role === 'owner';
+    await send('sendMessage',{
+      ...destination, text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
+        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате.'
+          : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
+      reply_markup:{inline_keyboard:[
+        [button('📊 Открыть кабинет')],
+        owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
+          : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
+        owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
+          : [button('📋 Мои отчёты','reports')],
+      ]},
     });
   }
 }
@@ -263,6 +301,26 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
           { text: 'Отклонить', callback_data: `r:${data.id}:${data.version}` },
           { text: 'На доработку', callback_data: `v:${data.id}:${data.version}` },
         ]] } } : {}) });
+        const before = new Date(row.submitted_at).toISOString();
+        const topic = settings.reports_topic ?? 0;
+        const prompts = await db.query(`SELECT 1 FROM telegram_report_prompts
+          WHERE chat_id=$1 AND topic_id=$2 AND author_id=$3 AND created_at<=$4 LIMIT 1`,
+          [settings.group_id,topic,row.deputy_id,before]);
+        if (prompts.rowCount) await enqueue(db,`cleanup:${data.id}:${data.version}`,'report_cleanup',{
+          chat:settings.group_id,topic,author:row.deputy_id,before,
+        });
+      } else if (event.kind === 'report_cleanup') {
+        const keys = [data.chat,Number(data.topic),data.author,data.before];
+        const prompts = await db.query(`SELECT message_id,created_at > now() - interval '47 hours' AS recent
+          FROM telegram_report_prompts WHERE chat_id=$1 AND topic_id=$2 AND author_id=$3 AND created_at<=$4
+          ORDER BY message_id`, keys);
+        for (const prompt of prompts.rows) {
+          if (!prompt.recent) continue;
+          try { await send('deleteMessage',{chat_id:data.chat,message_id:prompt.message_id}); }
+          catch (error) { if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error; }
+        }
+        await db.query(`DELETE FROM telegram_report_prompts
+          WHERE chat_id=$1 AND topic_id=$2 AND author_id=$3 AND created_at<=$4`, keys);
       } else if (event.kind === 'decision' || event.kind === 'payout') {
         const message = event.kind === 'decision'
           ? `${decisions[data.decision as keyof typeof decisions]} · #${short(data.id)}${data.note ? '\n' + data.note : ''}`
@@ -304,7 +362,7 @@ export function startBot(pool: Pool, config: Config) {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
             await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'report', description: 'Подать отчёт о стройке' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
             if (config.TELEGRAM_WEBHOOK) {
               await send('setWebhook', { url:new URL('/telegram/webhook',config.PUBLIC_URL).href,
                 secret_token:webhookSecret(config.BOT_TOKEN), allowed_updates:['message','callback_query'], max_connections:1 });

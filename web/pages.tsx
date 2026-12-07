@@ -6,25 +6,50 @@ import { ActionForm, BuildSummary, Chart, Empty, Metric, Modal, Notice, Paginati
 type Refresh = (message?: string) => Promise<void>;
 type SelectReport = (report: Report) => void;
 
-export function Overview({ data, days, setDays, select, openReports, take }: {
-  data?: Dashboard; days: number; setDays: (n:number)=>void; select:SelectReport; openReports:()=>void; take:()=>void;
+type FinanceMetric = 'profit'|'revenue'|'treasury'|'owed'|'accrued'|'paid';
+
+export function Overview({ data, days, setDays, select, openReports, openApproved, openPayments, take }: {
+  data?: Dashboard; days: number; setDays: (n:number)=>void; select:SelectReport; openReports:()=>void;
+  openApproved:()=>void;openPayments:()=>void;take:()=>void;
 }) {
   const personal = data?.actor.role === 'deputy';
+  const [detail,setDetail] = useState<FinanceMetric|null>(null);
   const total = data?.total;
   const active = data?.active;
+  const revenue = Number(total?.revenue ?? 0);
+  const accrued = Number(total?.accrued ?? 0);
+  const paid = Number(total?.paid ?? 0);
+  const metrics = {
+    profit:{icon:TrendingUp,label:'Общая прибыль',note:'Оборот за вычетом премий',value:revenue-accrued,tone:'gold',
+      rows:[['Оборот',revenue],['Начислено премий',accrued]]},
+    revenue:{icon:Landmark,label:'Оборот компании',note:'Доход по одобренным стройкам',value:revenue,tone:'blue',
+      rows:[['Высокие стройки',(total?.high ?? 0)*(data?.rates.high.revenue ?? 0)],['Средние стройки',(total?.medium ?? 0)*(data?.rates.medium.revenue ?? 0)]]},
+    treasury:{icon:Wallet,label:'Казна компании',note:'Оборот за вычетом выплат',value:revenue-paid,tone:'green',
+      rows:[['Оборот',revenue],['Выплачено в игре',paid],['Осталось выплатить',accrued-paid]]},
+    owed:{icon:Banknote,label:personal?'Ожидает выплаты':'К выплате',note:personal?'Начисленные премии к выплате':'Долг перед заместителями',value:accrued-paid,tone:'blue',
+      rows:[['Начислено премий',accrued],['Выплачено в игре',paid]]},
+    accrued:{icon:TrendingUp,label:'Начислено премий',note:'По одобренным отчётам',value:accrued,tone:'gold',
+      rows:[['Высокие стройки',(total?.high ?? 0)*(data?.rates.high.premium ?? 0)],['Средние стройки',(total?.medium ?? 0)*(data?.rates.medium.premium ?? 0)]]},
+    paid:{icon:Banknote,label:'Выплачено',note:'Подтверждено в игре',value:paid,tone:'green',
+      rows:[['Начислено премий',accrued],['Осталось выплатить',accrued-paid]]},
+  } satisfies Record<FinanceMetric,{icon:typeof TrendingUp;label:string;note:string;value:number;tone:string;rows:[string,number][]}>;
+  const selected = detail && metrics[detail];
   return <>
     <div className={personal ? 'metrics' : 'metrics metrics-company'}>
-      {personal ? <>
-        <Metric icon={TrendingUp} label="Начислено премий" value={Number(total?.accrued)} note="По одобренным отчётам"/>
-        <Metric icon={Banknote} label="Выплачено" value={Number(total?.paid)} note="Подтверждено в игре" tone="blue"/>
-        <Metric icon={Wallet} label="Ожидает выплаты" value={Number(total?.accrued)-Number(total?.paid)} note="Начисленные премии к выплате" tone="green"/>
-      </> : <>
-        <Metric icon={TrendingUp} label="Общая прибыль" value={total && Number(total.revenue)-Number(total.accrued)} note="Оборот за вычетом премий"/>
-        <Metric icon={Landmark} label="Оборот компании" value={total && Number(total.revenue)} note="Доход по одобренным стройкам" tone="blue"/>
-        <Metric icon={Wallet} label="Казна компании" value={total && Number(total.revenue)-Number(total.paid)} note="Оборот за вычетом выплат" tone="green"/>
-        <Metric icon={Banknote} label="К выплате" value={total && Number(total.accrued)-Number(total.paid)} note="Долг перед заместителями" tone="blue"/>
-      </>}
+      {(personal ? ['accrued','paid','owed'] as const : ['profit','revenue','treasury','owed'] as const).map(key=>{
+        const {icon,label,note,value,tone} = metrics[key];
+        return <Metric key={key} icon={icon} label={label} note={note} tone={tone} value={total?value:undefined}
+          onOpen={total?()=>setDetail(key):undefined}/>;
+      })}
     </div>
+    {selected && <Modal title={selected.label} close={()=>setDetail(null)}>
+      <div className="finance-total"><small>За всё время</small><strong>{rub(selected.value)}</strong><span>{selected.note}</span></div>
+      <dl className="details finance-details">{selected.rows.map(([label,amount])=><div key={label}><dt>{label}</dt><dd>{rub(amount)}</dd></div>)}</dl>
+      <div className="finance-links">
+        <button className="secondary" onClick={()=>{setDetail(null);openApproved();}}>Одобренные отчёты</button>
+        <button className="primary" onClick={()=>{setDetail(null);openPayments();}}>Выплаты <ArrowRight size={17}/></button>
+      </div>
+    </Modal>}
     {personal && <Panel title={active ? 'Черновик отчёта' : 'Отчёт о стройке'} subtitle={active ? 'Черновик можно отправить с двумя скриншотами' : 'После стройки приложите два скриншота'}
       action={<button className="primary" onClick={active ? () => select(active) : take}>{active ? 'Продолжить отчёт' : 'Подать отчёт'}<ArrowRight size={17}/></button>}>
     </Panel>}

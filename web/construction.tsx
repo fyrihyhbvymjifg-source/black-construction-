@@ -99,7 +99,7 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       setAccount(String(form.get('account')));setStep(3);
     }}>
       <div className="construction-info"><Wallet size={19}/><span>Nick_Name: <strong>{data.actor.name}</strong></span></div>
-      <label>Игровой банковский счёт<input name="account" required inputMode="numeric" pattern="[0-9]{1,32}" maxLength={32} defaultValue={account}/></label>
+      <label>Игровой банковский счёт<input name="account" required maxLength={64} placeholder="Ваш игровой счёт" defaultValue={account}/></label>
     </ActionForm>}
     {step===3 && <ActionForm valueClass="construction-primary" label="Далее" submit={async ()=>{
       if (!first || !second) throw new Error('Добавьте оба скриншота.');
@@ -113,10 +113,12 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       </div>
     </ActionForm>}
     {step===4 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
-      setCooldown(String(form.get('cooldown')));setStep(5);
+      const entered = String(form.get('cooldown')).trim().replace(/^(\d):/,'0$1:');
+      if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(entered)) throw new Error('Укажите время в формате ЧЧ:ММ.');
+      setCooldown(entered);setStep(5);
     }}>
       <div className="construction-info"><Clock3 size={19}/><span>Укажите время по игровому времени.</span></div>
-      <label>Окончание КД<input name="cooldown" type="time" required defaultValue={cooldown}/></label>
+      <label>Окончание КД<input name="cooldown" required maxLength={5} placeholder="ЧЧ:ММ" defaultValue={cooldown}/></label>
     </ActionForm>}
     {step===5 && first && second && <ActionForm valueClass="construction-primary" label="Отправить в Telegram" submit={async form=>{
       form.set('requestId',requestId.current);form.set('kind',kind);form.set('account',account);

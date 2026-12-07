@@ -31,6 +31,17 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   const {page:ownerPage,errors:ownerErrors} = await open(desktop,app.url,owner);
   await ownerPage.getByRole('button',{name:'Проверить отчёты'}).waitFor();
   await fits(ownerPage);
+  const mobileOwner = await browser.newContext({...devices['iPhone 13']});
+  const {page:ownerPhone} = await open(mobileOwner,app.url,owner);
+  for (const title of ['Общая прибыль','Оборот компании','Казна компании','К выплате']) {
+    await ownerPhone.getByRole('button',{name:title+' — подробнее'}).click();
+    const finance = ownerPhone.getByRole('dialog',{name:title,exact:true});
+    await finance.getByRole('button',{name:'Одобренные отчёты'}).waitFor();
+    if (title==='Общая прибыль' && process.env.BC_DESIGN_SCREENSHOTS) await ownerPhone.screenshot({
+      path:process.env.BC_DESIGN_SCREENSHOTS+'/finance.png',animations:'disabled',
+    });
+    await finance.getByRole('button',{name:'Закрыть'}).click();
+  }
   await navigation(ownerPage,true,'Заместители');
   await ownerPage.getByRole('button',{name:'Добавить',exact:true}).click();
   let dialog = ownerPage.getByRole('dialog');

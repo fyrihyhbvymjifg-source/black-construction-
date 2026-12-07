@@ -70,6 +70,16 @@ CREATE TABLE IF NOT EXISTS telegram_report_inputs (
   received_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_report_prompts (
+  chat_id text NOT NULL,
+  message_id integer NOT NULL,
+  topic_id integer NOT NULL,
+  author_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS telegram_report_prompts_author
+  ON telegram_report_prompts(chat_id, topic_id, author_id, created_at);
 CREATE INDEX IF NOT EXISTS telegram_completed_albums ON telegram_report_inputs(chat_id,album_id) WHERE consumed;
 CREATE UNIQUE INDEX IF NOT EXISTS active_report_per_deputy
   ON reports(deputy_id) WHERE status = 'active';

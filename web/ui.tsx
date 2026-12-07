@@ -28,14 +28,20 @@ export function Counter({ value }: { value?: number }) {
   }, [value,reduced]);
   return value === undefined ? <span className="unknown">—</span> : <>{rub(Math.round(shown))}</>;
 }
-export function Metric({ icon: Icon, label, value, note, tone = 'gold' }: {
-  icon: typeof FileText; label: string; value?: number; note: string; tone?: string;
+export function Metric({ icon: Icon, label, value, note, tone = 'gold', onOpen }: {
+  icon: typeof FileText; label: string; value?: number; note: string; tone?: string; onOpen?: () => void;
 }) {
-  return <div className="card metric"><div className="metric-top">
-    <span className={'metric-icon ' + tone}><Icon size={20}/></span><ArrowUpRight size={17} className="muted"/></div>
-    <p>{label}</p><strong><Counter value={value}/></strong><small>{note}</small>
-  </div>;
+  const contents = <>
+    <span className="metric-top">
+      <span className={'metric-icon ' + tone}><Icon size={20}/></span>{onOpen && <ArrowUpRight size={17} className="metric-arrow"/>}
+    </span>
+    <span className="metric-label">{label}</span><strong><Counter value={value}/></strong><small>{note}</small>
+  </>;
+  return onOpen
+    ? <button type="button" className="card metric metric-action" onClick={onOpen} aria-label={label+' — подробнее'}>{contents}</button>
+    : <div className="card metric">{contents}</div>;
 }
+
 export function Panel({ title, subtitle, action, children, className = '' }: {
   title: string; subtitle?: string; action?: ReactNode; children?: ReactNode; className?: string;
 }) {

@@ -20,15 +20,16 @@ const links = [
   { id:'settings', label:'Настройки', icon:Settings2, owner:true },
 ] as const;
 type Page = typeof links[number]['id'];
+const initialView = new URLSearchParams(location.search).get('view');
 
 function App() {
-  const [page,setPage] = useState<Page>('overview');
+  const [page,setPage] = useState<Page>(()=>initialView==='review'?'reports':links.find(link=>link.id===initialView)?.id ?? 'overview');
   const [data,setData] = useState<Dashboard>();
   const [issue,setIssue] = useState('');
   const [showLaunch,setShowLaunch] = useState(Boolean(initData));
   const [period,setPeriod] = useState(7);
   const [reportPage,setReportPage] = useState(0);
-  const [filter,setFilter] = useState<Status|'all'>('all');
+  const [filter,setFilter] = useState<Status|'all'>(initialView==='review'?'submitted':'all');
   const [drawer,setDrawer] = useState(false);
   const [report,setReport] = useState<Report>();
   const [taking,setTaking] = useState(false);
@@ -129,7 +130,7 @@ function App() {
         {issue && <Notice>{issue}</Notice>}
         <motion.div key={tab.id} className="page-body" initial={{opacity:0}} animate={{opacity:1}} transition={{duration:.16}}>
           {tab.id==='overview' && <><div className="section-lead"><div><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><p>{owner?'Ключевые показатели компании':'Учёт строек и премий'}</p></div><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
-            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} take={()=>setTaking(true)}/></>}
+            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} take={()=>setTaking(true)}/></>}
           {tab.id!=='overview' && !data && <Panel title="Кабинет компании"><Empty icon={LockKeyhole} title="Требуется вход через Telegram" note="Откройте Mini App кнопкой в боте."/>
             <a className="primary inline-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram</a></Panel>}
           {data && tab.id==='reports' && <Panel title="Журнал отчётов" subtitle={owner?'Проверка и история строительных работ':'Отчёты и текущие стройки'} action={!owner && !data.active ? <button className="primary" onClick={()=>setTaking(true)}>Подать отчёт</button> : undefined}>
