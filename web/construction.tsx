@@ -2,24 +2,12 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { ArrowLeft, ArrowRight, Banknote, Camera, Check, Clock3, FileCheck2, Wallet } from 'lucide-react';
 import { api, haptic, kindLabels, rub, uploadEvidence, type Dashboard, type Kind, type Report } from './api.js';
 import { ActionForm, motion, Notice, Photo } from './ui.js';
-import { useLoad } from './workbench.js';
+import { useLoad } from './resources.js';
 import './construction.css';
 
 const imageTypes = 'image/png,image/jpeg,image/webp';
 const steps = ['Тип стройки', 'Игровой счёт', 'Два скриншота', 'Окончание КД', 'Проверка отчёта'];
 type Refresh = (message?: string) => Promise<void>;
-
-export function LaunchScreen() {
-  return <section className="launch-screen" role="status" aria-label="Загрузка данных">
-    <div className="launch-content">
-      <div className="launch-mark" aria-hidden="true"><i/><i/><i/><i/></div>
-      <div className="launch-brand" aria-label="BLACK CONSTRUCTION"><strong>BLACK</strong><span>CONSTRUCTION</span></div>
-      <p>Строительная компания Kristvave</p>
-      <div className="launch-progress" aria-hidden="true"><span/></div>
-      <small>Загрузка данных…</small>
-    </div>
-  </section>;
-}
 
 function Crane() {
   return <span className="tower-crane" aria-hidden="true"><i/><i/><i/><i/></span>;

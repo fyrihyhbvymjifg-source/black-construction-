@@ -206,7 +206,7 @@ input,select,textarea { min-height:40px; max-width:100%; color:#eff2f8; backgrou
 .visually-hidden:focus-within { width:auto; height:auto; overflow:visible; clip-path:none; z-index:1; background:var(--card); top:50%; left:5%; }
 @media (min-width:1450px) { :root { --sidebar:246px; } .hero { min-height:285px; } .metric { padding:17px 19px; } .panel { padding:18px; } }
 @media (max-width:1000px) { :root { --sidebar:190px; } .top { gap:8px; } .analytics { grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); } .metric {padding:13px;} .hero-inner {max-width:88%;} }
-@media (max-width:760px) {
+@media (max-width:900px) {
   .main-shell { margin-left:0; }
   .sidebar { transform:translateX(-102%); transition:transform .23s; width: min(280px,86vw); padding-top: max(19px,env(safe-area-inset-top)); }
   .sidebar.open { transform:translateX(0); }

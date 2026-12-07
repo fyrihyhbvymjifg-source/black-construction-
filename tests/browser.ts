@@ -361,3 +361,72 @@ test('Мобильный профиль, календарь и частична�
   await gallery.getByRole('button',{name:'Закрыть',exact:true}).click();
   await fits(ownerPhone);assert.deepEqual(errors,[]);assert.deepEqual(ownerErrors,[]);
 });
+
+test('Кабинет адаптируется к телефону, планшету и ПК, а меню доступно с клавиатуры', async t=>{
+  const {app,browser}=await setupBrowser(t);
+  const context=await browser.newContext({viewport:{width:320,height:667},reducedMotion:'reduce'});
+  const {page,errors}=await open(context,app.url,owner);
+  const hero=page.locator('.workspace-hero');
+  await hero.getByRole('button',{name:'Проверить отчёты'}).waitFor();
+  for (const [width,height] of [[320,667],[390,844],[768,1024],[844,390],[1024,768],[1440,900]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>document.fonts.ready);
+    await fits(page);
+    const title=await hero.getByRole('heading').boundingBox();
+    assert.ok(title && title.x>=0 && title.x+title.width<=width);
+    if(process.env.BC_DESIGN_SCREENSHOTS && [320,768,1440].includes(width)) {
+      await page.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/workspace-'+width+'.png',animations:'disabled'});
+    }
+  }
+  await page.setViewportSize({width:768,height:1024});
+  const menu=page.getByRole('button',{name:'Меню',exact:true});
+  await menu.focus();
+  await page.keyboard.press('Enter');
+  const drawer=page.getByRole('dialog',{name:'Меню кабинета'});
+  const close=drawer.getByRole('button',{name:'Закрыть меню'});
+  await close.waitFor();
+  assert.ok(await close.evaluate(node=>document.activeElement===node));
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await drawer.getByRole('link',{name:'Telegram-бот'}).evaluate(node=>document.activeElement===node));
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({state:'hidden'});
+  assert.ok(await menu.evaluate(node=>document.activeElement===node));
+  await hero.getByRole('button',{name:'Сегодня',exact:true}).click();
+  await page.getByRole('heading',{name:'Сводка на сегодня'}).waitFor();
+  await page.getByRole('heading',{name:'Срочных задач нет'}).waitFor();
+  await fits(page);
+  if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/today-768.png',animations:'disabled'});
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Today_Builder',weeklyNorm:5})).status,200);
+  assert.equal((await app.call('/reports/complete',deputy,'POST',await form({
+    requestId:randomUUID(),kind:'medium',account:'BANK-36',cooldown:'12:30',
+  },{start:'#531a60',end:'#28b1b8'}))).status,200);
+  await page.goto(app.url+'?view=today');
+  await page.getByRole('heading',{name:'Отчёты ждут проверки'}).waitFor();
+  await page.getByRole('button',{name:'Открыть очередь'}).click();
+  assert.equal(await page.getByLabel('Статус отчёта').inputValue(),'submitted');
+  await page.getByRole('button',{name:/Средняя · Today_Builder/}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('Кабинет повторяет неудачную загрузку и рисует отрицательную прибыль',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  const context=await browser.newContext();
+  let requests=0;
+  await context.route(url=>url.pathname==='/api/dashboard',async route=>{
+    if(++requests===1) return route.fulfill({status:503,json:{error:'Временный сбой сервера'}});
+    const response=await route.fetch();
+    const dashboard=await response.json();
+    dashboard.points[0].profit='-1200000';
+    await route.fulfill({response,json:dashboard});
+  });
+  const {page,errors}=await open(context,app.url,owner);
+  await page.getByText('Временный сбой сервера',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Повторить загрузку'}).click();
+  const chart=page.locator('.chart-card');
+  await chart.locator('.chart-zero').waitFor({state:'attached'});
+  await chart.getByRole('slider',{name:'Выбрать день графика'}).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  assert.match(await chart.locator('output').innerText(),/-1\s200\s000/);
+  assert.deepEqual(errors,[]);
+});

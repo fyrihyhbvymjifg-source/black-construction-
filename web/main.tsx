@@ -1,21 +1,40 @@
-import { ProfilePage, TransferLookup } from './workbench.js';
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/roboto-condensed';
 import './style.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MotionConfig } from 'motion/react';
+import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
 import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
   Search, Send, Settings2, Trophy, Users, Wallet, X } from 'lucide-react';
-import { ApiError, api, botUrl, haptic, initData, labels, telegram, type Dashboard, type Report, type Status } from './api.js';
+import { ApiError, api, botUrl, haptic, initData, labels, rub, telegram, type Dashboard, type Report, type Status } from './api.js';
 import { AnimatePresence, Empty, Logo, Modal, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
-import { AnalyticsPage, History, Overview, Payments, ReportDialog, SettingsPage, Team } from './pages.js';
-import { LaunchScreen, TakeDialog } from './construction.js';
-import { ContestPage } from './contest.js';
-import { GlobalSearch, OperationsPage, ReviewQueue, TodayPage } from './operations.js';
-import { DemoCabinet } from './demo.js';
-import { SupportForm, SupportInbox } from './support.js';
+import { Overview } from './overview.js';
+import './operations.css';
+import './contest.css';
 import './upgrade.css';
+import './workspace.css';
+
+const AnalyticsPage = lazy(() => import('./pages.js').then(module => ({default:module.AnalyticsPage})));
+const History = lazy(() => import('./pages.js').then(module => ({default:module.History})));
+const Payments = lazy(() => import('./pages.js').then(module => ({default:module.Payments})));
+const ReportDialog = lazy(() => import('./pages.js').then(module => ({default:module.ReportDialog})));
+const SettingsPage = lazy(() => import('./pages.js').then(module => ({default:module.SettingsPage})));
+const Team = lazy(() => import('./pages.js').then(module => ({default:module.Team})));
+const TakeDialog = lazy(() => import('./construction.js').then(module => ({default:module.TakeDialog})));
+const ContestPage = lazy(() => import('./contest.js').then(module => ({default:module.ContestPage})));
+const GlobalSearch = lazy(() => import('./operations.js').then(module => ({default:module.GlobalSearch})));
+const OperationsPage = lazy(() => import('./operations.js').then(module => ({default:module.OperationsPage})));
+const ReviewQueue = lazy(() => import('./operations.js').then(module => ({default:module.ReviewQueue})));
+const TodayPage = lazy(() => import('./operations.js').then(module => ({default:module.TodayPage})));
+const DemoCabinet = lazy(() => import('./demo.js').then(module => ({default:module.DemoCabinet})));
+const SupportForm = lazy(() => import('./support.js').then(module => ({default:module.SupportForm})));
+const SupportInbox = lazy(() => import('./support.js').then(module => ({default:module.SupportInbox})));
+const ProfilePage = lazy(() => import('./workbench.js').then(module => ({default:module.ProfilePage})));
+const TransferLookup = lazy(() => import('./workbench.js').then(module => ({default:module.TransferLookup})));
+
+function Loading() {
+  return <div className="page-loading" role="status"><span aria-hidden="true"/>Загружаем…</div>;
+}
 
 const links = [
   { id:'overview', label:'Обзор', icon:Gauge, main:true },
@@ -79,15 +98,52 @@ function App() {
   const [page,setPage] = useState<Page>(()=>initialView==='review'?'reports':links.find(link=>link.id===initialView)?.id ?? 'overview');
   const [data,setData] = useState<Dashboard>();
   const [issue,setIssue] = useState('');
-  const [showLaunch,setShowLaunch] = useState(Boolean(initData));
   const [period,setPeriod] = useState(7);
   const [reportPage,setReportPage] = useState(0);
   const [filter,setFilter] = useState<Status|'all'>(initialView==='review'?'submitted':'all');
   const [search,setSearch] = useState('');
   const [searchQuery,setSearchQuery] = useState('');
   const [kind,setKind] = useState('all');
-  useEffect(()=>{const timer=setTimeout(()=>{setSearchQuery(search);setReportPage(0);},250);return()=>clearTimeout(timer);},[search]);
+  useEffect(()=>{
+    if (search===searchQuery) return;
+    const timer=setTimeout(()=>{setSearchQuery(search);setReportPage(0);},250);
+    return ()=>clearTimeout(timer);
+  },[search,searchQuery]);
   const [drawer,setDrawer] = useState(false);
+  const [compact,setCompact] = useState(() => matchMedia('(max-width: 900px)').matches);
+  const drawerOpen = drawer && compact;
+  const closeMenu = useRef<HTMLButtonElement>(null);
+  const menuPane = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const media = matchMedia('(max-width: 900px)');
+    const update = () => {setCompact(media.matches);if(!media.matches)setDrawer(false);};
+    media.addEventListener('change',update);
+    update();
+    return () => media.removeEventListener('change',update);
+  },[]);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const trigger = document.activeElement;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    closeMenu.current?.focus();
+    const handleMenuKey = (event:KeyboardEvent) => {
+      if (event.key==='Escape') setDrawer(false);
+      if (event.key!=='Tab') return;
+      const focusable = menuPane.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href]');
+      if (!focusable?.length) return;
+      const first=focusable[0];
+      const last=focusable[focusable.length-1];
+      if (event.shiftKey && document.activeElement===first) {event.preventDefault();last.focus();}
+      if (!event.shiftKey && document.activeElement===last) {event.preventDefault();first.focus();}
+    };
+    document.addEventListener('keydown',handleMenuKey);
+    return () => {
+      document.body.style.overflow=previous;
+      document.removeEventListener('keydown',handleMenuKey);
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({preventScroll:true});
+    };
+  },[drawerOpen]);
   const [report,setReport] = useState<Report>();
   const [editingReport,setEditingReport]=useState<Report>();
   const [taking,setTaking] = useState(false);
@@ -100,7 +156,7 @@ function App() {
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter+'&search='+encodeURIComponent(searchQuery)+'&kind='+kind;
-  const sequence = useRef(0);
+  const dashboardRequest = useRef<AbortController|null>(null);
 
   const notify = useCallback((message:string) => {
     setToast(message);
@@ -110,33 +166,45 @@ function App() {
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); },[]);
   const refresh = useCallback(async (message?:string) => {
     if (!initData) return;
-    const run = ++sequence.current;
+    if (message) {notify(message);haptic('success');}
+    dashboardRequest.current?.abort();
+    const request = new AbortController();
+    dashboardRequest.current = request;
+    let timedOut = false;
+    const timeout = setTimeout(() => {timedOut=true;request.abort();},12_000);
     try {
-      const current = await api<Dashboard>(query);
-      if (run !== sequence.current) return;
+      const current = await api<Dashboard>(query,'GET',undefined,request.signal);
+      if (request.signal.aborted) return;
       setData(current);setIssue('');
-      if (message) {notify(message);haptic('success');}
     } catch (error) {
-      if (run !== sequence.current) return;
+      if (dashboardRequest.current!==request || (request.signal.aborted && !timedOut)) return;
       if (error instanceof ApiError && [401,403].includes(error.status)) {
         setData(undefined);setReport(undefined);setEditingReport(undefined);setTaking(false);
       }
-      setIssue(error instanceof Error ? error.message : 'Не удалось соединиться с сервером.');
+      setIssue(timedOut ? 'Сервер долго отвечает. Попробуйте ещё раз.' :
+        error instanceof Error ? error.message : 'Не удалось соединиться с сервером.');
+    } finally {
+      clearTimeout(timeout);
+      if (dashboardRequest.current===request) dashboardRequest.current=null;
     }
   },[query,notify]);
   useEffect(() => {
     telegram?.ready(); telegram?.expand();
     telegram?.setHeaderColor?.('#10121a');telegram?.setBackgroundColor?.('#10121a');
-    if (!initData) return;
-    const timer = setTimeout(()=>setShowLaunch(false),450);
-    return () => clearTimeout(timer);
   },[]);
   useEffect(() => {
     void refresh();
-    const update = () => { if (document.visibilityState==='visible') void refresh(); };
+    const update = () => {
+      if (document.visibilityState==='visible' && !dashboardRequest.current) void refresh();
+    };
     const timer = setInterval(update,30_000);
     document.addEventListener('visibilitychange',update);
-    return () => { sequence.current++;clearInterval(timer);document.removeEventListener('visibilitychange',update); };
+    return () => {
+      dashboardRequest.current?.abort();
+      dashboardRequest.current=null;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange',update);
+    };
   },[refresh]);
 
   useEffect(() => {
@@ -152,14 +220,14 @@ function App() {
     if(actorId) void api('/activity','POST',{session:activitySession.current}).catch(()=>undefined);
   },[actorId]);
   useEffect(()=>{
-    if (!linkedReport || !actorId || showLaunch || page!=='reports') return;
+    if (!linkedReport || !actorId || page!=='reports') return;
     const request = new AbortController();
     api<Report>('/reports/'+encodeURIComponent(linkedReport),'GET',undefined,request.signal)
       .then(result=>{if (!request.signal.aborted) setReport(result);})
       .catch(error=>{if (!request.signal.aborted) notify(error.message);})
       .finally(()=>{if (!request.signal.aborted) setLinkedReport(null);});
     return ()=>request.abort();
-  },[linkedReport,actorId,showLaunch,page,notify]);
+  },[linkedReport,actorId,page,notify]);
 
   const owner = data?.actor.role !== 'deputy';
   const navigation = links.filter(link=>(owner ? !('deputy' in link) : !('owner' in link)) &&
@@ -188,12 +256,13 @@ function App() {
       <item.icon size={19}/><span>{item.label}</span>{item.id==='reports' && review>0 && <b className="nav-count">{review}</b>}
     </button>);
   }
-  if (initData && !issue && (showLaunch || !data)) return <LaunchScreen/>;
+  if (initData && !issue && !data) return <main className="workspace-loading"><Logo/><Loading/></main>;
 
   return <div className="shell">
-    {drawer && <button className="scrim" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"/>}
-    <aside className={'sidebar '+(drawer?'open':'')}>
-      <div className="sidebar-brand"><Logo/><button className="icon-btn close-drawer" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"><X size={21}/></button></div>
+    {drawerOpen && <div className="scrim" onClick={()=>setDrawer(false)} aria-hidden="true"/>}
+    <aside ref={menuPane} id="workspace-menu" className={'sidebar '+(drawerOpen?'open':'')} inert={compact&&!drawerOpen}
+      role={drawerOpen?'dialog':undefined} aria-modal={drawerOpen||undefined} aria-label={drawerOpen?'Меню кабинета':undefined}>
+      <div className="sidebar-brand"><Logo/><button ref={closeMenu} className="icon-btn close-drawer" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"><X size={21}/></button></div>
       <nav aria-label="Главное меню"><div className="nav-group"><p>УПРАВЛЕНИЕ</p>{renderNavigation(true)}</div>
       <div className="nav-group"><p>КАБИНЕТ</p>{renderNavigation(false)}</div></nav>
       <div className="sidebar-bottom">
@@ -205,25 +274,33 @@ function App() {
           <div><strong>{data?.actor.name || 'Вход через Telegram'}</strong><small>{data ? owner?'Владелец':'Заместитель' : 'Кабинет компании'}</small></div></div>
       </div>
     </aside>
-    <div className="main-shell">
-      <header className="top"><div className="breadcrumbs"><button className="icon-btn mobile-brand" onClick={()=>setDrawer(true)} aria-label="Открыть меню"><Menu size={23}/></button>
+    <div className="main-shell" inert={drawerOpen}>
+      <header className="top"><div className="breadcrumbs"><button className="icon-btn mobile-brand" onClick={()=>setDrawer(true)} aria-label="Открыть меню" aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={23}/></button>
         <span className="breadcrumb-root">Рабочее пространство</span><ChevronRight size={14} className="breadcrumb-root"/><strong>{tab.label}</strong></div>
         <div className="top-tools"><span className="calendar"><CalendarDays size={16}/>{new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:timezone}).format(new Date())}</span>
           {data&&<button className="icon-btn" aria-label="Поиск по кабинету" onClick={()=>setFinder(true)}><Search size={19}/></button>}
           <button className="icon-btn bell" aria-label="Отчёты на проверке" onClick={()=>go('reports','submitted')}><Bell size={19}/>{review>0&&<i/>}</button></div>
       </header>
       <main className="content">
-        {tab.id==='overview' ? <section className="hero"><div className="hero-inner">
+        {tab.id==='overview' ? <section className={data?"hero workspace-hero":"hero"}><div className="hero-inner">
           <div className="hero-account"><span aria-hidden="true"/>{data ? (owner ? 'Кабинет владельца' : 'Кабинет заместителя') : 'BLACK RUSSIA · TELEGRAM MINI APP'}</div>
           <h1>{title==='BLACK CONSTRUCTION' ? <>BLACK <em>CONSTRUCTION</em></> : title}</h1>
           <p>{data ? 'Строительная компания Kristvave' : 'Отчёты, выплаты и аналитика строительной компании в одном Telegram-кабинете.'}</p>
-          {data ? <button className="primary hero-action" onClick={()=>owner?go('reports','submitted'):openConstructionReport()}>
-            {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':reportAction} <ArrowRight size={16}/>
-          </button> : <div className="hero-entry-actions"><a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>
+          {data ? <div className="hero-entry-actions">
+            <button className="primary hero-action" onClick={()=>owner?go('reports','submitted'):openConstructionReport()}>
+              {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':reportAction} <ArrowRight size={16}/>
+            </button>
+            <button className="secondary hero-action" onClick={()=>go('today')}><CalendarDays size={17}/> Сегодня</button>
+          </div> : <div className="hero-entry-actions"><a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>
             <a className="secondary hero-action" href="?demo=1">Посмотреть демо</a></div>}
-        </div></section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
-        {issue && <Notice>{issue}</Notice>}
+        </div>{data&&<div className="hero-summary">
+          <button onClick={()=>go('reports','submitted')}><ClipboardList size={18}/><span><small>На проверке</small><strong>{review}</strong></span><ChevronRight size={16}/></button>
+          <button onClick={()=>go('payments')}><Wallet size={18}/><span><small>{owner?'К выплате':'Ожидает выплаты'}</small><strong>{rub(Number(data.total.accrued)-Number(data.total.paid))}</strong></span><ChevronRight size={16}/></button>
+        </div>}</section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
+        {issue && <div className="dashboard-error"><Notice>{issue}</Notice>
+          <button type="button" className="secondary" onClick={()=>void refresh()}>Повторить загрузку</button></div>}
         <motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:[.22,1,.36,1]}}>
+          <Suspense fallback={<Loading/>}>
           {tab.id==='overview' && data && <><Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>
             <div className="section-lead"><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
             <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} take={openConstructionReport}/></>}
@@ -244,7 +321,7 @@ function App() {
           {data && tab.id==='analytics' && <AnalyticsPage data={data} days={period} setDays={setPeriod} select={setReport}/>}
           {data && tab.id==='contest' && <ContestPage data={data}/>}
           {data && tab.id==='profile' && <ProfilePage data={data} refresh={refresh}/>}
-          {data && tab.id==='today' && <TodayPage data={data} navigate={go} openReport={openReportById}/>}
+          {data && tab.id==='today' && <TodayPage data={data} navigate={go} openReport={openReportById} take={openConstructionReport}/>}
           {data?.actor.reviewer && tab.id==='reviewer' && <ReviewQueue timezone={timezone} select={setReport}/>}
           {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
           {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify}/>}
@@ -252,13 +329,15 @@ function App() {
           {data && owner && tab.id==='settings' && <SettingsPage refresh={refresh}/>}
           {data && owner && tab.id==='operations' && <OperationsPage data={data}/>}
           {data && owner && tab.id==='support' && <SupportInbox timezone={timezone} initialTicket={initialParams.get('ticket')}/>}
+          </Suspense>
         </motion.div>
       </main>
     </div>
-    <nav className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=> 'main' in item && item.main).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
+    <nav inert={drawerOpen} className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=> 'main' in item && item.main).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
       <item.icon size={20}/><span>{item.id==='team'?'Команда':item.label}</span></button>)}
-      <button onClick={()=>setDrawer(!drawer)} aria-expanded={drawer}><Menu size={20}/><span>Меню</span></button>
+      <button onClick={()=>setDrawer(!drawer)} aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={20}/><span>Меню</span></button>
     </nav>
+    <Suspense fallback={<Loading/>}>
     {report && data && (data.actor.role==='deputy' && ['active','revision'].includes(report.status)
       ? <TakeDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh}/>
       : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} edit={()=>{setEditingReport(report);setReport(undefined);}} openReport={openReportById} next={async()=>{
@@ -274,8 +353,9 @@ function App() {
     }}/>}
     {transfer&&data&&<TransferLookup id={transfer} close={()=>setTransfer(undefined)} timezone={timezone}/>}
     {reportIssue&&data&&<SupportForm screen={tab.id} close={()=>setReportIssue(false)}/>}
+    </Suspense>
     <AnimatePresence>{toast && <motion.div className="toast" role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}}>{toast}</motion.div>}</AnimatePresence>
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<MotionConfig reducedMotion="user">{initialParams.get('demo')==='1'?<DemoCabinet/>:<App/>}</MotionConfig>);
+createRoot(document.getElementById('root')!).render(<MotionConfig reducedMotion="user"><LazyMotion features={domAnimation} strict><Suspense fallback={<Loading/>}>{initialParams.get('demo')==='1'?<DemoCabinet/>:<App/>}</Suspense></LazyMotion></MotionConfig>);

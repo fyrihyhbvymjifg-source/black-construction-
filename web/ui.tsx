@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { AnimatePresence, motion, animate, useReducedMotion } from 'motion/react';
-import { ArrowDownRight, ArrowUpRight, BarChart3, Building2, ChartNoAxesCombined, CircleAlert, Construction,
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent, type ReactNode } from 'react';
+import { AnimatePresence, m as motion, animate, useReducedMotion } from 'motion/react';
+import { ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Building2, ChartNoAxesCombined, CircleAlert, Construction,
   FileImage, FileText, HardHat, Layers3, X } from 'lucide-react';
 import { dt, evidence, kindLabels, labels, rub, type Dashboard, type Report } from './api.js';
 
@@ -20,7 +20,7 @@ export function Counter({ value }: { value?: number }) {
   const reduced = useReducedMotion();
   useEffect(() => {
     if (value === undefined) return;
-    if (reduced) { previous.current = value; setShown(value); return; }
+    if (reduced || previous.current===value) { previous.current = value; setShown(value); return; }
     const animation = animate(previous.current, value, { duration: .55, onUpdate: current => {
       previous.current = current; setShown(current);
     } });
@@ -47,43 +47,62 @@ export function Panel({ title, subtitle, action, children, className = '' }: {
 }) {
   return <section className={'card panel ' + className}><header className="panel-title"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</header>{children}</section>;
 }
+export function PriorityCard({icon:Icon,title,note,label,run}: {
+  icon:typeof FileText;title:string;note:string;label?:string;run?:()=>void;
+}) {
+  return <section className="priority-card">
+    <span className="priority-icon"><Icon size={24}/></span>
+    <div><small>В фокусе</small><h2>{title}</h2><p>{note}</p></div>
+    {label&&run&&<button type="button" className="primary" onClick={run}>{label}<ArrowRight size={17}/></button>}
+  </section>;
+}
+
+const axis = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
+const chartDate = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'});
+
 export function Chart({ data, days, setDays }: { data?: Dashboard; days: number; setDays: (n: number) => void }) {
   const [selected, setSelected] = useState<number | null>(null);
   const personal = data?.actor.role === 'deputy';
   const points = data?.points.map(p => ({ day: p.day, value: Number(personal ? p.premium : p.profit) })) ?? [];
-  const hasActivity = points.some(point => point.value > 0);
-  const high = Math.max(1000, ...points.map(p => p.value));
-  const order = 10 ** Math.floor(Math.log10(high));
-  const ceiling = Math.ceil(high / order) * order;
+  const values = points.map(point=>point.value);
+  const hasActivity = values.some(value=>value!==0);
+  const low = Math.min(0,...values);
+  const high = Math.max(0,...values);
+  const span = Math.max(1000,high-low);
+  const step = 10 ** Math.floor(Math.log10(span / 4));
+  const floor = Math.floor(low / step) * step;
+  const ceiling = Math.ceil(Math.max(high,low+span) / step) * step;
   const x = (n: number) => 12 + n / Math.max(1,points.length - 1) * 576;
-  const y = (n: number) => 137 - 122 * n / ceiling;
+  const y = (n: number) => 137 - 122 * (n-floor) / (ceiling-floor);
   const line = hasActivity ? points.map((point,i) => (i === 0 ? 'M' : 'L') + x(i) + ' ' + y(point.value)).join(' ') : '';
   const hoverIndex = !hasActivity || selected === null ? -1 : Math.min(points.length - 1,selected);
   const hover = points[hoverIndex];
   const reduced = useReducedMotion();
-  const axis = new Intl.NumberFormat('ru-RU',{ notation: 'compact', maximumFractionDigits: 1 });
+  const dateStep = Math.max(1,Math.ceil((points.length-1)/5));
+  function selectPoint(event:PointerEvent<SVGSVGElement>) {
+    if (!hasActivity) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const relative = ((event.clientX - rect.left) / rect.width * 600 - 12) / 576;
+    setSelected(Math.max(0,Math.min(points.length-1,Math.round(relative*(points.length-1)))));
+  }
   return <Panel title={personal ? 'Динамика премий' : 'Динамика прибыли'} subtitle={personal ? 'Начисления по одобренным отчётам' : 'Доход за вычетом аренды и премий'} className="chart-card"
     action={<div className="segments" aria-label="Период графика">{[7,30,90].map(n => <button type="button" className={n===days?'current':''} aria-pressed={n===days} key={n} onClick={() => {setSelected(null);setDays(n);}}>{n} дн.</button>)}</div>}>
     <div className="plot">
-      <div className="plot-labels" aria-hidden="true">{[1,.75,.5,.25,0].map(t => <span key={t}>{hasActivity ? axis.format(ceiling*t) : t === 0 ? '0' : ''}</span>)}</div>
+      <div className="plot-labels" aria-hidden="true">{[1,.75,.5,.25,0].map(t => <span key={t}>{hasActivity ? axis.format(floor+(ceiling-floor)*t) : t === 0 ? '0' : ''}</span>)}</div>
       <div className="plot-main" onMouseLeave={() => setSelected(null)}>
         <svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="График по дням"
-          onPointerMove={event => {
-            if (!hasActivity) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            const ratio = (event.clientX - rect.left) / rect.width;
-            setSelected(Math.max(0, Math.min(points.length-1, Math.round((ratio*600-12)/576*(points.length-1)))));
-          }}>
+          onPointerMove={selectPoint} onPointerDown={selectPoint}>
           <defs><linearGradient id="chart-area" x1="0" x2="0" y1="0" y2="1"><stop stopColor="var(--accent)" stopOpacity=".26"/><stop offset="1" stopColor="var(--accent)" stopOpacity="0"/></linearGradient></defs>
           {[15,45.5,76,106.5,137].map(value => <line key={value} x1="0" y1={value} x2="600" y2={value} className="chart-grid"/>)}
-          {line && <><path d={line + ` L ${x(points.length-1)} 137 L 12 137 Z`} fill="url(#chart-area)"/>
+          {floor<0&&<line className="chart-zero" x1="0" x2="600" y1={y(0)} y2={y(0)}/>}
+          {line && <><path d={line + ` L ${x(points.length-1)} ${y(0)} L 12 ${y(0)} Z`} fill="url(#chart-area)"/>
             <motion.path key={days + line} d={line} className="chart-line" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength:1 }} transition={{ duration:.65 }}/></>}
           {hover && <><line x1={x(hoverIndex)} x2={x(hoverIndex)} y1="15" y2="137" className="chart-hover"/><circle cx={x(hoverIndex)} cy={y(hover.value)} r="5" fill="var(--accent)"/></>}
         </svg>
-        {!hasActivity && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>{data ? 'За этот период ещё нет одобренных отчётов' : 'Данные доступны после входа'}</span></div>}
-        {hover && <output className="plot-tooltip" style={{ left: Math.max(13,Math.min(87, x(hoverIndex)/6)) + '%' }}>{new Date(hover.day+'T00:00:00Z').toLocaleDateString('ru-RU', {day:'2-digit',month:'short',timeZone:'UTC'})} · {rub(hover.value)}</output>}
-        <div className="plot-dates" aria-hidden="true">{(points.length ? points.filter((_,i) => i % Math.ceil((points.length-1)/6) === 0 || i === points.length-1).map(p=>p.day) : ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).map(day => <span key={day}>{data ? new Date(day+'T00:00:00Z').toLocaleDateString('ru-RU',{day:'numeric', month:'short',timeZone:'UTC'}) : day}</span>)}</div>
-        {hasActivity && <label className="visually-hidden">Выбрать день графика<input type="range" min="0" max={points.length-1} value={hoverIndex < 0 ? 0 : hoverIndex} onChange={event => setSelected(Number(event.target.value))}/></label>}
+        {!hasActivity && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>{data ? 'За этот период сумма не менялась' : 'Данные доступны после входа'}</span></div>}
+        {hover && <output className="plot-tooltip" style={{ '--plot-x': x(hoverIndex)/6 + '%' } as CSSProperties}>{chartDate.format(new Date(hover.day+'T00:00:00Z'))} · {rub(hover.value)}</output>}
+        <div className="plot-dates" aria-hidden="true">{(points.length ? points.filter((_,i) => i % dateStep === 0 || i === points.length-1).map(p=>p.day) : ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).map(day => <span key={day}>{data ? chartDate.format(new Date(day+'T00:00:00Z')) : day}</span>)}</div>
+        {hasActivity && <label className="visually-hidden">Выбрать день графика<input type="range" min="0" max={points.length-1} value={hoverIndex < 0 ? 0 : hoverIndex} onFocus={()=>setSelected(current=>current??0)} onChange={event => setSelected(Number(event.target.value))}/></label>}
       </div>
     </div>
   </Panel>;

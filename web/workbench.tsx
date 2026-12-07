@@ -1,13 +1,8 @@
+import { useLoad } from './resources.js';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Trophy, UserRound, X } from 'lucide-react';
 import { api, dt, evidence, rub, type Dashboard, type Report } from './api.js';
 import { ActionForm, Empty, Modal, Notice, Panel, ReportList } from './ui.js';
-export function useLoad<T>(path:string) {
-  const [value,setValue]=useState<T>(),[error,setError]=useState('');
-  const [revision,setRevision]=useState(0);
-  useEffect(()=>{const ctrl=new AbortController();setError('');setValue(undefined);api<T>(path,'GET',undefined,ctrl.signal).then(setValue).catch(e=>{if(!ctrl.signal.aborted)setError(e.message);});return()=>ctrl.abort();},[path,revision]);
-  return {value,error,reload:()=>setRevision(n=>n+1)};
-}
 export function CopyValue({value,label}:{value:string;label:string}) {
   const [message,setMessage]=useState('');
   return <button type="button" className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(value);setMessage('Скопировано');}catch{setMessage('Выделите и скопируйте: '+value);}}}><Copy size={15}/>{message||label}</button>;

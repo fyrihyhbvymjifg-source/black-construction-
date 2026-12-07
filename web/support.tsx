@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bug, ImageIcon } from 'lucide-react';
 import { api, dt, evidence, haptic } from './api.js';
 import { ActionForm, Empty, Modal, Notice, Pagination, Panel } from './ui.js';
-import { useLoad } from './workbench.js';
+import { useLoad } from './resources.js';
 import './support.css';
 
 type Ticket = {

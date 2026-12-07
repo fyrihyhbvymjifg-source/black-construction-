@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BookOpen, CalendarDays, ClipboardList, Clock3, Eye, Search, Settings2, Trophy, Users, Wallet } from 'lucide-react';
-import { api, dt, kindLabels, labels, rub, type Dashboard, type Report } from './api.js';
-import { ActionForm, Empty, Modal, Notice, Panel, ReportList } from './ui.js';
-import { useLoad } from './workbench.js';
+import { api, dt, kindLabels, labels, rub, type Dashboard, type Report, type Status } from './api.js';
+import { ActionForm, Empty, Modal, Notice, Panel, PriorityCard, ReportList } from './ui.js';
+import { useLoad } from './resources.js';
 import './operations.css';
 
 type Settings = {
@@ -282,36 +282,58 @@ export function OperationsPage({data}:{data:Dashboard}) {
 
 type Today = {review:number;revision:number;drafts:number;owed:string;cooldown:string|null;contest:string|null;monthly:number|null;target:number|null;
   reports:Pick<Report,'id'|'status'|'kind'|'nickname'>[]};
-export function TodayPage({data,navigate,openReport}:{data:Dashboard;navigate:(view:'reports'|'payments'|'contest'|'profile')=>void;openReport:(id:string)=>void}) {
-  const {value,error}=useLoad<Today>('/today');
+export function TodayPage({data,navigate,openReport,take}: {
+  data:Dashboard;navigate:(view:'reports'|'payments'|'contest'|'profile',filter?:Status|'all')=>void;
+  openReport:(id:string)=>void;take:()=>void;
+}) {
+  const {value,error,reload}=useLoad<Today>('/today');
   const assignments=useLoad<Assignment[]>('/assignments');
   const timezone=data.company.timezone;
-  return <>
-    <Panel title="Задачи на сегодня" action={<CalendarDays size={20}/>}>
-      {error&&<Notice>{error}</Notice>}
-      {value&&<div className="ops-cards">
-        <button className="card section-card" onClick={()=>navigate('reports')}><ClipboardList size={22}/><strong>Отчёты</strong><small>{value.review} на проверке · {value.revision} на доработке · {value.drafts} черновиков</small></button>
-        <button className="card section-card" onClick={()=>navigate('payments')}><Wallet size={22}/><strong>К выплате {rub(value.owed)}</strong></button>
-        {value.cooldown&&<article className="card section-card"><Clock3 size={22}/><strong>Ближайший КД</strong><small>{dt(value.cooldown,timezone)}</small></article>}
-        {value.contest&&<button className="card section-card" onClick={()=>navigate('contest')}><Trophy size={22}/><strong>Конкурс</strong><small>Приём до {dt(value.contest,timezone)}</small></button>}
-        {data.actor.role==='deputy'&&<button className="card section-card" onClick={()=>navigate('profile')}><Wallet size={22}/><strong>Мой счёт</strong><small>{data.profile?.account||'Сохраните игровой счёт'}</small></button>}
-      </div>}
-      {!!value?.target&&<div className="ops-goal"><strong>Цель на месяц · {value.monthly} из {value.target}</strong>
+  const owner=data.actor.role==='owner';
+  const date=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:timezone}).format(new Date());
+  const revision=value?.reports.find(report=>report.status==='revision');
+  const draft=value?.reports.find(report=>report.status==='active');
+  return <div className="today-workspace">
+    <p className="today-date"><CalendarDays size={16}/> {date}</p>
+    {error&&<Notice>{error} <button type="button" className="text-button" onClick={reload}>Повторить</button></Notice>}
+    {!value&&!error&&<p className="page-loading" role="status">Загружаем задачи…</p>}
+    {value&&(owner&&value.review>0
+      ? <PriorityCard icon={ClipboardList} title="Отчёты ждут проверки" note={'В очереди: '+value.review} label="Открыть очередь" run={()=>navigate('reports','submitted')}/>
+      : !owner&&value.revision>0
+      ? <PriorityCard icon={ClipboardList} title="Нужно исправить отчёт" note="Откройте замечания проверяющего и отправьте отчёт повторно."
+        label="К доработке" run={()=>revision?openReport(revision.id):navigate('reports','revision')}/>
+      : !owner&&value.drafts>0
+      ? <PriorityCard icon={ClipboardList} title="Есть незавершённый отчёт" note="Добавьте скриншоты начала и конца стройки."
+        label="Продолжить отчёт" run={()=>draft?openReport(draft.id):take()}/>
+      : owner&&Number(value.owed)>0
+      ? <PriorityCard icon={Wallet} title="Команда ждёт выплаты" note={'Осталось выплатить '+rub(value.owed)} label="Открыть выплаты" run={()=>navigate('payments')}/>
+      : <PriorityCard icon={owner?CalendarDays:ClipboardList} title="Срочных задач нет" note={owner?'В очереди проверки пусто.':'После стройки можно отправить новый отчёт.'}
+        label={owner?undefined:'Подать отчёт'} run={owner?undefined:take}/>)}
+    {value&&<Panel title="Сводка на сегодня">
+      <div className="today-cards">
+        <button className="card section-card" onClick={()=>navigate('reports')}><ClipboardList size={22}/><small>Отчёты</small><strong>{value.review} на проверке</strong><small>На доработке: {value.revision} · Черновики: {value.drafts}</small></button>
+        <button className="card section-card" onClick={()=>navigate('payments')}><Wallet size={22}/><small>К выплате</small><strong>{rub(value.owed)}</strong></button>
+        {value.cooldown&&<article className="card section-card"><Clock3 size={22}/><small>Ближайший КД</small><strong>{dt(value.cooldown,timezone)}</strong></article>}
+        {value.contest&&<button className="card section-card" onClick={()=>navigate('contest')}><Trophy size={22}/><small>Конкурс</small><strong>Приём до {dt(value.contest,timezone)}</strong></button>}
+        {!owner&&<button className="card section-card" onClick={()=>navigate('profile')}><Wallet size={22}/><small>Мой счёт</small><strong>{data.profile?.account||'Сохраните игровой счёт'}</strong></button>}
+      </div>
+      {!!value.target&&<div className="ops-goal"><strong>Цель на месяц · {value.monthly} из {value.target}</strong>
         <progress value={value.monthly??0} max={value.target} aria-label="Цель компании"/></div>}
-    </Panel>
+    </Panel>}
     {!!value?.reports.length&&<Panel title="Отчёты, требующие внимания"><div className="ops-rows">{value.reports.map(report=><button
       className="list-row" onClick={()=>openReport(report.id)} key={report.id}><span className="row-label"><strong>{report.nickname} · {kindLabels[report.kind]}</strong>
         <small>#{report.id.slice(0,8)}</small></span><strong>{labels[report.status]}</strong>
     </button>)}</div></Panel>}
     <Panel title="Назначенные стройки">
-      {assignments.error&&<Notice>{assignments.error}</Notice>}
+      {assignments.error&&<Notice>{assignments.error} <button type="button" className="text-button" onClick={assignments.reload}>Повторить</button></Notice>}
+      {!assignments.value&&!assignments.error&&<p className="muted" role="status">Загружаем назначения…</p>}
       {assignments.value?.length===0&&<Empty title="Назначений пока нет"/>}
       <div className="ops-rows">{assignments.value?.map(item=><article className="list-row" key={item.id}>
         <span className="row-label"><strong>{item.title}</strong><small>{item.nickname}</small></span>
         {item.report_id&&<button className="secondary" onClick={()=>openReport(item.report_id!)}>Отчёт</button>}
       </article>)}</div>
     </Panel>
-  </>;
+  </div>;
 }
 
 export function ReviewQueue({timezone,select}:{timezone:string;select:(report:Report)=>void}) {
