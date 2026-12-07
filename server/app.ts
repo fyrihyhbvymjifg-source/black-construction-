@@ -407,7 +407,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     await change(res.locals.actor,(db,actor)=>decideApplication(db,actor,id.parse(req.params.id),accept));res.json({ok:true});
   });
   owner.post('/topics',async(_req,res)=>{
-    await ensureTopics(pool!,telegramTransport??telegramApi(config!.BOT_TOKEN),res.locals.actor.id);
+    await ensureTopics(pool!,telegramTransport??telegramApi(config!.BOT_TOKEN),res.locals.actor.id,true);
     res.json({ok:true});
   });
   owner.get('/settings', async (_req, res) => {

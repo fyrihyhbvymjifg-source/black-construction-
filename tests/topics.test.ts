@@ -26,6 +26,33 @@ test('Темы создаются один раз, сводки не уходя�
   const denied=await app.call('/owner/topics',deputy,'POST',{});assert.equal(denied.status,403);
 });
 
+test('Команда /чаты создаёт недостающие темы и заменяет удалённую тему один раз',async t=>{
+  const app=await setup();
+  t.after(app.close);
+  const {pool}=app;
+  await pool.query("UPDATE company SET group_id='-100999',reports_topic=3,payments_topic=8");
+  const calls:{method:string;payload:Record<string,unknown>}[]=[];
+  let topic=20;
+  const send:TelegramCall=async(method,payload)=>{
+    const body=payload as Record<string,unknown>;
+    calls.push({method,payload:body});
+    if(method==='sendChatAction' && body.message_thread_id===8) throw new TelegramError(400,undefined,'Bad Request: message thread not found');
+    if(method==='sendChatAction' && body.message_thread_id===3) throw new TelegramError(403);
+    if(method==='getChat') return {is_forum:true} as never;
+    if(method==='createForumTopic') return {message_thread_id:++topic} as never;
+    return {message_id:600} as never;
+  };
+  const command=(update_id:number,text:string)=>handleUpdate(pool,send,botConfig,{update_id,
+    message:{from:{id:owner},chat:{id:owner,type:'private'},text}});
+  await command(4001,'/чаты');
+  const config=(await pool.query('SELECT reports_topic,payments_topic,stats_topic FROM company')).rows[0];
+  assert.deepEqual(config,{reports_topic:3,payments_topic:21,stats_topic:22});
+  assert.match(String(calls.at(-1)?.payload.text),/Отчёты · ID сохранён.*Выплаты · создана.*Сводки · создана/s);
+  await command(4002,'/chats');
+  assert.equal(calls.filter(call=>call.method==='createForumTopic').length,2);
+  assert.match(String(calls.at(-1)?.payload.text),/Выплаты · уже подключена.*Сводки · уже подключена/s);
+});
+
 test('Новичок получает приветствие и помощь без доступа к финансам',async t=>{
   const app=await setup();t.after(app.close);const messages:any[]=[];
   const send:TelegramCall=async(_method,payload)=>{messages.push(payload);return {message_id:123} as never;};

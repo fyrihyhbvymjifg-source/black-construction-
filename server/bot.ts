@@ -42,7 +42,7 @@ function reviewKeyboard(id:string,version:number,contest:boolean) {
 }
 
 export class TelegramError extends Error {
-  constructor(public apiCode: number, public retryAfter?: number) { super('Telegram request failed'); }
+  constructor(public apiCode: number, public retryAfter?: number, public description?:string) { super('Telegram request failed'); }
 }
 export function telegramApi(token: string): TelegramCall {
   return async <T>(method: string, payload: Payload) => {
@@ -52,8 +52,8 @@ export function telegramApi(token: string): TelegramCall {
       method: 'POST', headers: isForm ? undefined : { 'Content-Type': 'application/json' },
       body: isForm ? payload : JSON.stringify(payload), signal: AbortSignal.timeout(40_000),
     });
-    const data = await response.json() as { ok: boolean; result: T; error_code?: number; parameters?: { retry_after?: number } };
-    if (!data.ok) throw new TelegramError(data.error_code ?? response.status, data.parameters?.retry_after);
+    const data = await response.json() as { ok: boolean; result: T; error_code?: number; description?:string; parameters?: { retry_after?: number } };
+    if (!data.ok) throw new TelegramError(data.error_code ?? response.status, data.parameters?.retry_after,data.description);
     return data.result;
   };
 }
@@ -191,8 +191,15 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   const destination = target(msg.chat.id, msg.message_thread_id);
   const group = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
   const topic = msg.message_thread_id === 1 ? 0 : (msg.message_thread_id ?? 0);
-  if(['/темы','/topics'].includes(command) && String(msg.from.id)===config.OWNER_ID) {
-    try {await ensureTopics(pool,send,config.OWNER_ID);await send('sendMessage',{...destination,text:'Темы готовы: отчёты, выплаты и сводки отправляются в свои разделы. Уже назначенные темы сохранены.'});}
+  if(['/темы','/topics','/чаты','/chats'].includes(command) && String(msg.from.id)===config.OWNER_ID) {
+    try {
+      if(group && String(msg.chat.id)!==(await company(pool)).group_id) {
+        throw new Problem(409,'Запустите команду в подключённой группе или в личном чате с ботом. Для подключения группы используйте /setup.');
+      }
+      const topics=await ensureTopics(pool,send,config.OWNER_ID,true);
+      const states={created:'создана',kept:'уже подключена',unverified:'ID сохранён, проверка недоступна'};
+      await send('sendMessage',{...destination,text:['Темы группы',...topics.map(topic=>topic.name+' · '+states[topic.status])].join('\n')});
+    }
     catch(error) {if(!(error instanceof Problem))throw error;await send('sendMessage',{...destination,text:error.message});}
     return;
   }
@@ -269,7 +276,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     const owner = role === 'owner';
     await send('sendMessage',{
       ...destination, text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
-        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии.\n\n/темы — создать отдельные темы для отчётов, выплат и сводок.'
+        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии.\n\n/чаты — проверить и дополнить темы группы.'
           : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
       reply_markup:{inline_keyboard:[
         [button('📊 Открыть кабинет')],
@@ -573,7 +580,7 @@ export function startBot(pool: Pool, config: Config) {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
             await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, { command: 'id', description: 'Узнать Telegram ID' }, { command:'contest',description:'Открыть конкурс команды' }, {command:'activity',description:'Запуски бота по пользователям'},{command:'debt',description:'Мои начисления к выплате'},{command:'totals',description:'Итоги компании'},{ command: 'setup', description: 'Подключить группу компании' }, { command:'topics',description:'Создать темы отчётов, выплат и сводок' }] });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, { command: 'id', description: 'Узнать Telegram ID' }, { command:'contest',description:'Открыть конкурс команды' }, {command:'activity',description:'Запуски бота по пользователям'},{command:'debt',description:'Мои начисления к выплате'},{command:'totals',description:'Итоги компании'},{ command: 'setup', description: 'Подключить группу компании' }, { command:'chats',description:'Проверить и дополнить темы группы' }, { command:'topics',description:'Проверить и дополнить темы группы' }] });
             if (config.TELEGRAM_WEBHOOK) {
               await send('setWebhook', { url:new URL('/telegram/webhook',config.PUBLIC_URL).href,
               secret_token:webhookSecret(config.BOT_TOKEN), allowed_updates:['message','callback_query','chat_member'], max_connections:1 });
