@@ -289,3 +289,46 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     assert.match(JSON.stringify(telegramMessages.at(-1)),expected);
   }
 });
+
+test('Старый текстовый отчёт из пяти строк попадает в учёт после двух фото', async t=>{
+  const {call,pool,close,webhook,telegramMessages}=await setup();
+  t.after(close);
+  assert.equal((await call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Real_Builder',weeklyNorm:5})).status,200);
+  const group=-1001234000;
+  await pool.query('UPDATE company SET group_id=$1,reports_topic=3,payments_topic=4',[String(group)]);
+  let updateId=1000;
+  const message=(extra:object)=>webhook({
+    update_id:++updateId,message:{from:{id:deputy},chat:{id:group,type:'supergroup'},message_thread_id:3,message_id:updateId,...extra},
+  });
+  const legacy='1.Ваш NickName: Введённый_ник\n2.Ваш банк счёт: 330772\n3.Премия за стройку: 250.000\n4.Общая сумма премий: 9.000.000\n5.КД 9:05';
+  const picture=(n:number)=>({file_id:'legacy-file-'+n,file_unique_id:'legacy-unique-'+n});
+  const before=telegramMessages.length;
+  assert.equal((await message({text:'КД закончится позже, напишу.'})).status,204);
+  assert.equal(telegramMessages.length,before);
+  assert.equal((await message({text:legacy,message_thread_id:4})).status,204);
+  assert.equal((await message({text:legacy})).status,204);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/Форма получена/);
+  assert.equal((await message({photo:[picture(1)],media_group_id:'legacy'})).status,204);
+  assert.equal((await pool.query('SELECT count(*) FROM reports')).rows[0].count,'0');
+  assert.equal((await message({photo:[picture(2)],media_group_id:'legacy'})).status,204);
+  assert.equal((await message({photo:[picture(3)],media_group_id:'legacy'})).status,204);
+  const result=await pool.query('SELECT id,kind,cooldown,account,status,deputy_id FROM reports');
+  const [{id,...row}]=result.rows;
+  assert.equal(result.rowCount,1);
+  assert.deepEqual(row,{kind:'medium',cooldown:'09:05',account:'330772',status:'submitted',deputy_id:String(deputy)});
+  assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'0');
+  assert.equal((await call('/reports/'+id+'/review',owner,'POST',{version:1,decision:'approved'})).status,200);
+  assert.equal((await pool.query('SELECT amount FROM payouts WHERE report_id=$1',[id])).rows[0].amount,'250000');
+
+  assert.equal((await message({text:legacy.replace('250.000','500.000')})).status,204);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/совпадать с одной из действующих ставок/);
+  assert.equal((await message({text:legacy+'\nСтройка: Низкая'})).status,204);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/Низкие стройки не принимаются/);
+  assert.equal((await pool.query('SELECT count(*) FROM reports')).rows[0].count,'1');
+
+  assert.equal((await message({photo:[picture(4)],media_group_id:'legacy-high'})).status,204);
+  assert.equal((await message({photo:[picture(5)],media_group_id:'legacy-high'})).status,204);
+  assert.equal((await message({text:legacy.replace('250.000','450к')})).status,204);
+  const kinds=await pool.query('SELECT kind FROM reports ORDER BY started_at');
+  assert.deepEqual(kinds.rows.map(report=>report.kind),['medium','high']);
+});
