@@ -50,7 +50,7 @@ export function Panel({ title, subtitle, action, children, className = '' }: {
 export function Chart({ data, days, setDays }: { data?: Dashboard; days: number; setDays: (n: number) => void }) {
   const [selected, setSelected] = useState<number | null>(null);
   const personal = data?.actor.role === 'deputy';
-  const points = data?.points.map(p => ({ day: p.day, value: Number(personal ? p.premium : p.value) })) ?? [];
+  const points = data?.points.map(p => ({ day: p.day, value: Number(personal ? p.premium : p.profit) })) ?? [];
   const hasActivity = points.some(point => point.value > 0);
   const high = Math.max(1000, ...points.map(p => p.value));
   const order = 10 ** Math.floor(Math.log10(high));
@@ -62,7 +62,7 @@ export function Chart({ data, days, setDays }: { data?: Dashboard; days: number;
   const hover = points[hoverIndex];
   const reduced = useReducedMotion();
   const axis = new Intl.NumberFormat('ru-RU',{ notation: 'compact', maximumFractionDigits: 1 });
-  return <Panel title={personal ? 'Динамика премий' : 'Динамика оборота'} subtitle={personal ? 'Начисления по одобренным отчётам' : 'Доход по одобренным отчётам'} className="chart-card"
+  return <Panel title={personal ? 'Динамика премий' : 'Динамика прибыли'} subtitle={personal ? 'Начисления по одобренным отчётам' : 'Доход за вычетом аренды и премий'} className="chart-card"
     action={<div className="segments" aria-label="Период графика">{[7,30,90].map(n => <button type="button" className={n===days?'current':''} aria-pressed={n===days} key={n} onClick={() => {setSelected(null);setDays(n);}}>{n} дн.</button>)}</div>}>
     <div className="plot">
       <div className="plot-labels" aria-hidden="true">{[1,.75,.5,.25,0].map(t => <span key={t}>{hasActivity ? axis.format(ceiling*t) : t === 0 ? '0' : ''}</span>)}</div>

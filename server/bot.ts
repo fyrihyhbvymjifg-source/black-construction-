@@ -1,3 +1,4 @@
+import { ensureTopics } from './topics.js';
 import { chatFlow } from './chat.js';
 import type { Pool } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -110,7 +111,19 @@ function cabinetButton(publicUrl: string, label: string, view?: string) {
   return { text:label, web_app:{url:url.href} };
 }
 
+async function sendOwnerFinance(pool:Pool,send:TelegramCall,owner:string) {
+  const row=(await pool.query(summarySql())).rows[0];
+  await send('sendMessage',{chat_id:owner,text:`💰 Доходы компании · за всё время\n\nОдобрено строек: ${row.total}\nДоход: ${format(row.revenue)}\nАренда: ${format(row.rent)}\nНачислено премий: ${format(row.accrued)}\n\nВаша чистая прибыль: ${format(row.profit)}\nВыплачено замам: ${format(row.paid)}\nОсталось выплатить: ${format(Number(row.accrued)-Number(row.paid))}\n\nУчитываются только одобренные отчёты. Выплата не списывает прибыль повторно.`});
+}
+
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
+  if(update.callback_query?.data==='finance:summary') {
+    const cb=update.callback_query;
+    if(String(cb.from.id)!==config.OWNER_ID || cb.message?.chat.type!=='private') {
+      await send('answerCallbackQuery',{callback_query_id:cb.id,text:'Доступно владельцу в личном чате.',show_alert:true});return;
+    }
+    await send('answerCallbackQuery',{callback_query_id:cb.id});await sendOwnerFinance(pool,send,config.OWNER_ID);return;
+  }
   if (await chatFlow(pool,send,config.OWNER_ID,update)) return;
   const button = update.callback_query;
   if (button) {
@@ -141,6 +154,14 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   const destination = target(msg.chat.id, msg.message_thread_id);
   const group = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
   const topic = msg.message_thread_id === 1 ? 0 : (msg.message_thread_id ?? 0);
+  if(['/темы','/topics'].includes(command) && String(msg.from.id)===config.OWNER_ID) {
+    try {await ensureTopics(pool,send,config.OWNER_ID);await send('sendMessage',{...destination,text:'Темы готовы: отчёты, выплаты и сводки отправляются в свои разделы. Уже назначенные темы сохранены.'});}
+    catch(error) {if(!(error instanceof Problem))throw error;await send('sendMessage',{...destination,text:error.message});}
+    return;
+  }
+  if(['/прибыль','/profit'].includes(command) && msg.chat.type==='private' && String(msg.from.id)===config.OWNER_ID) {
+    await sendOwnerFinance(pool,send,config.OWNER_ID);return;
+  }
   if (group && reportCommand) {
     const profile=(await pool.query('SELECT nickname,account FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL',[String(msg.from.id)])).rows[0];
     const template=profile?reportForm.replace('ваш игровой ник',()=>profile.nickname).replace('Банковский счёт: ___',()=> 'Банковский счёт: '+(profile.account||'___')):reportForm;
@@ -211,10 +232,12 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     const owner = role === 'owner';
     await send('sendMessage',{
       ...destination, text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
-        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате.'
+        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии: высокая — 400 000 ₽, средняя — 150 000 ₽.\n\n/темы — создать отдельные темы для отчётов, выплат и сводок.'
           : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
       reply_markup:{inline_keyboard:[
         [button('📊 Открыть кабинет')],
+        ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
+        [{text:'❓ Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
         ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:new'},button('👤 Мой профиль','profile')]]),
         owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
           : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
@@ -244,6 +267,14 @@ export async function scheduleStats(pool: Pool, now = new Date()) {
 }
 
 export async function deliverNext(pool: Pool, send: TelegramCall) {
+  const pending=(await pool.query(`SELECT kind FROM outbox WHERE delivered_at IS NULL AND available_at<=now() ORDER BY id LIMIT 1`)).rows[0];
+  if(pending && ['stats','payout','transfer','report'].includes(pending.kind)) {
+    const settings=await company(pool);
+    const topic=pending.kind==='stats'?settings.stats_topic:pending.kind==='report'?settings.reports_topic:settings.payments_topic;
+    if(settings.group_id && (!topic || topic===1)) {
+      try {await ensureTopics(pool,send);}catch(error){if(!(error instanceof Problem))throw error;}
+    }
+  }
   // A transaction locks one event. The album checkpoint has its own committed iteration.
   return transaction(pool, async db => {
     const event: Outbox | undefined = (await db.query(`SELECT * FROM outbox WHERE delivered_at IS NULL
@@ -251,6 +282,11 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
     if (!event) return false;
     const settings = await company(db);
     const data = event.data;
+    const topicField=event.kind==='stats'?'stats_topic':['payout','transfer'].includes(event.kind)?'payments_topic':event.kind==='report'?'reports_topic':null;
+    if(topicField && settings.group_id && (!settings[topicField] || settings[topicField]===1)) {
+      await db.query("UPDATE outbox SET available_at=now()+interval '5 minutes',last_error='Назначьте тему или выдайте боту право управления темами' WHERE id=$1",[event.id]);
+      return true;
+    }
     const complete = () => db.query('UPDATE outbox SET delivered_at=now(),last_error=NULL WHERE id=$1', [event.id]);
     try {
       if (event.kind === 'report') {
@@ -289,6 +325,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
           `5. Общая сумма: ${owed}`,
           row.cooldown ? `6. Окончание КД: ${row.cooldown}` : `6. Завершение: ${time.format(row.ended_at)}`,
           ...(row.comment ? ['Комментарий: ' + row.comment] : []),
+          ...(row.premium ? ['Доход: '+format(row.revenue),'Аренда: '+format(row.rent),'Чистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))] : []),
         ].join('\n');
         const published = await send<{message_id:number}>(row.telegram_message && row.telegram_chat===settings.group_id ? 'editMessageText':'sendMessage', { ...chat, ...(row.telegram_message && row.telegram_chat===settings.group_id ? {message_id:row.telegram_message}:{}), text: description+'\n\nСтатус: '+reportStatus(row.status)+(row.review_note?'\n'+row.review_note:''),
           ...(attached && !row.telegram_message ? { reply_parameters: {message_id:Number(data.sourceMessage),allow_sending_without_reply:true} } : {}),
@@ -342,7 +379,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
           }
           if(row?.telegram_message && row.telegram_chat) {
             const status=reportStatus(row.status);
-            const text=`Отчёт #${short(row.id)}\n1. Nick_Name: ${row.nickname}\n2. Банковский счёт: ${row.account}\n3. Стройка: ${rates[row.kind as Kind].label}\n4. Сумма за стройку: ${format(rates[row.kind as Kind].premium)}\n5. Общая сумма: ${format(await deputyDebt(db,row.deputy_id))}\n6. Окончание КД: ${row.cooldown??'—'}\n\nСтатус: ${status}\n${row.review_note||''}${row.premium?'\nВыплачено по отчёту: '+format(row.paid_amount??0):''}`;
+            const text=`Отчёт #${short(row.id)}\n1. Nick_Name: ${row.nickname}\n2. Банковский счёт: ${row.account}\n3. Стройка: ${rates[row.kind as Kind].label}\n4. Сумма за стройку: ${format(rates[row.kind as Kind].premium)}\n5. Общая сумма: ${format(await deputyDebt(db,row.deputy_id))}\n6. Окончание КД: ${row.cooldown??'—'}\n\nСтатус: ${status}\n${row.review_note||''}${row.premium?'\nДоход: '+format(row.revenue)+'\nАренда: '+format(row.rent)+'\nЧистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))+'\nВыплачено по отчёту: '+format(row.paid_amount??0):''}`;
             try {await send('editMessageText',{chat_id:row.telegram_chat,message_id:row.telegram_message,text,reply_markup:{inline_keyboard:row.status==='submitted'?[[{text:'Принять',callback_data:`a:${row.id}:${row.version}`},{text:'Отклонить',callback_data:`r:${row.id}:${row.version}`},{text:'На доработку',callback_data:`v:${row.id}:${row.version}`}]]:[]}});}catch(error){if(!(error instanceof TelegramError)||error.apiCode!==400)throw error;}
           }
         }
@@ -365,7 +402,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
         const row = (await db.query(summarySql() + `WHERE (r.approved_at AT TIME ZONE $3)::date >= $1::date - $2::int
           AND (r.approved_at AT TIME ZONE $3)::date < $1::date`, [data.day,data.days,data.timezone])).rows[0];
         await send('sendMessage', { ...target(settings.group_id, settings.stats_topic), text:
-          `${Number(data.days) === 7 ? 'Еженедельная' : 'Ежедневная'} сводка · до ${data.day}\nВысокие: ${row.high} · Средние: ${row.medium}\nОборот: ${format(row.revenue)}\nПремии: ${format(row.accrued)}\nПрибыль: ${format(Number(row.revenue) - Number(row.accrued))}${ranking}` });
+          `${Number(data.days) === 7 ? 'Еженедельная' : 'Ежедневная'} сводка · до ${data.day}\nВысокие: ${row.high} · Средние: ${row.medium}\nОборот: ${format(row.revenue)}\nАренда: ${format(row.rent)}\nПремии: ${format(row.accrued)}\nЧистая прибыль: ${format(row.profit)}${ranking}` });
       }
       await complete();
     } catch (error) {
@@ -390,7 +427,7 @@ export function startBot(pool: Pool, config: Config) {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
             await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }] });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, { command: 'id', description: 'Узнать Telegram ID' }, { command: 'setup', description: 'Подключить группу компании' }, { command:'topics',description:'Создать темы отчётов, выплат и сводок' }] });
             if (config.TELEGRAM_WEBHOOK) {
               await send('setWebhook', { url:new URL('/telegram/webhook',config.PUBLIC_URL).href,
                 secret_token:webhookSecret(config.BOT_TOKEN), allowed_updates:['message','callback_query'], max_connections:1 });

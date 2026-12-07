@@ -1,3 +1,4 @@
+import { ensureTopics } from './topics.js';
 import { balances, decideApplication, transfer, undoApproval } from './features.js';
 import { createHash } from 'node:crypto';
 import express, { type Request } from 'express';
@@ -167,9 +168,9 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.get('/ranking',async(req,res)=>{
     const days=z.coerce.number().int().min(1).max(365).default(7).parse(req.query.days);
     res.json((await pool!.query(`SELECT d.telegram_id,d.nickname,count(r.id)::int AS count,
-      coalesce(sum(CASE r.kind WHEN 'high' THEN 550000 WHEN 'medium' THEN 250000 END),0) AS profit
+      coalesce(sum(p.revenue-p.rent-p.amount),0) AS profit
       FROM deputies d LEFT JOIN reports r ON r.deputy_id=d.telegram_id AND r.status='approved'
-      AND r.approved_at>=now()-$1*interval '1 day' WHERE d.removed_at IS NULL
+      AND r.approved_at>=now()-$1*interval '1 day' LEFT JOIN payouts p ON p.report_id=r.id WHERE d.removed_at IS NULL
       GROUP BY d.telegram_id ORDER BY count DESC,profit DESC,d.nickname`,[days])).rows);
   });
   api.get('/calendar',async(req,res)=>{
@@ -177,7 +178,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     const actor:Actor=res.locals.actor;
     res.json((await pool!.query(`SELECT to_char(coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone,'YYYY-MM-DD') AS day,
       count(*)::int AS count, count(*) FILTER(WHERE r.status='approved')::int AS approved,
-      coalesce(sum(CASE WHEN r.status='approved' THEN CASE r.kind WHEN 'high' THEN 550000 ELSE 250000 END ELSE 0 END),0)::text AS profit,
+      coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
       coalesce(sum(p.amount),0)::text AS premium
       FROM reports r CROSS JOIN company c LEFT JOIN payouts p ON p.report_id=r.id
       WHERE ($1::text IS NULL OR r.deputy_id=$1) AND to_char(coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone,'YYYY-MM')=$2
@@ -185,7 +186,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   });
   api.get('/calendar/:day',async(req,res)=>{
     const date=day.parse(req.params.day),actor:Actor=res.locals.actor;
-    res.json((await pool!.query(`SELECT r.*,d.nickname,p.amount AS premium,p.paid_at,p.authorized_at,p.paid_amount,
+    res.json((await pool!.query(`SELECT r.*,d.nickname,p.amount AS premium,p.revenue,p.rent,p.paid_at,p.authorized_at,p.paid_amount,
       EXISTS(SELECT 1 FROM evidence WHERE report_id=r.id AND stage='end') AS has_end
       FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id CROSS JOIN company c LEFT JOIN payouts p ON p.report_id=r.id
       WHERE ($1::text IS NULL OR r.deputy_id=$1) AND (coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone)::date=$2::date
@@ -284,6 +285,10 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   owner.post('/applications/:id',async(req,res)=>{
     const {accept}=z.object({accept:z.boolean()}).parse(req.body);
     await change(res.locals.actor,(db,actor)=>decideApplication(db,actor,id.parse(req.params.id),accept));res.json({ok:true});
+  });
+  owner.post('/topics',async(_req,res)=>{
+    await ensureTopics(pool!,telegramTransport??telegramApi(config!.BOT_TOKEN),res.locals.actor.id);
+    res.json({ok:true});
   });
   owner.get('/settings', async (_req, res) => res.json(await company(pool!)));
   owner.put('/settings', async (req, res) => {

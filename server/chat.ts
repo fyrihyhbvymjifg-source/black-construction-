@@ -17,6 +17,25 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
   const action=cb?.data??'';
   const applicant=action==='apply' || action.startsWith('application:');
   const reportStart=['/отчет','/report'].includes(cmd) || (cmd==='/start' && text.endsWith(' report')) || action==='report:new';
+  if(['/help','/помощь'].includes(cmd) || action.startsWith('guide:')) {
+    if(cb)await send('answerCallbackQuery',{callback_query_id:cb.id});
+    const guides:Record<string,string>={
+      how:'Как начать\n\n1. Подайте заявку: игровой ник, опыт и доступное время.\n2. Дождитесь решения владельца — уведомление придёт сюда.\n3. После принятия откройте /start: появятся кабинет и подача отчёта.\n\nСамостоятельно выбрать роль нельзя.',
+      report:'Как подать отчёт\n\nПосле завершения стройки отправьте /отчёт. Выберите тип, укажите свой игровой счёт и время окончания КД, приложите два разных скриншота — начала и завершения. Проверьте форму и нажмите «Отправить».\n\nМожно также отправить альбом с формой в тему «Отчёты». До проверки данные можно исправить в Mini App. /отмена — закрыть текущую форму.',
+      pay:'Премии заместителям\n\nВысокая стройка — 450 000 ₽.\nСредняя стройка — 250 000 ₽.\n\nПремия начисляется только после одобрения. Перевод в игре подтверждается отдельно. Долг и историю выплат можно посмотреть в кабинете. Аренду оплачивает владелец, из вашей премии она не вычитается.',
+      home:'🏗 Строительная компания Kristvave\n\nЗдесь можно вступить в команду, подать отчёт и проверить выплаты. Начните с заявки, если вы ещё не заместитель. /start — вернуться в главное меню.',
+    };
+    let answer=guides[action.slice(6)]??guides.report;
+    if(action==='guide:status') {
+      const row=(await pool.query('SELECT status FROM applications WHERE telegram_id=$1 ORDER BY created_at DESC LIMIT 1',[String(user)])).rows[0];
+      answer=row?({pending:'Ваша заявка у владельца. Решение придёт в этот чат.',accepted:'Заявка принята. Нажмите /start для входа в кабинет.',rejected:'Владелец отклонил заявку. Можно уточнить условия и подать новую.'} as Record<string,string>)[row.status]:'Вы ещё не подавали заявку.';
+    }
+    await send('sendMessage',{chat_id:user,text:answer,reply_markup:keyboard([
+      [{text:'Как вступить',callback_data:'guide:how'},{text:'Как подать отчёт',callback_data:'guide:report'}],
+      [{text:'Премии и выплаты',callback_data:'guide:pay'},{text:'Статус заявки',callback_data:'guide:status'}],
+      [{text:'Подать заявку',callback_data:'apply'}],
+    ])});return true;
+  }
   const session=(await pool.query("SELECT * FROM chat_sessions WHERE telegram_id=$1 AND updated_at>now()-interval '24 hours'",[String(user)])).rows[0];
   let actor: Awaited<ReturnType<typeof actorFor>> | undefined;
   try { actor=await actorFor(pool,{id:String(user),name:''},owner); } catch(error) { if(!(error instanceof Problem)) throw error; }
@@ -45,8 +64,8 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
       }
       if(unknownStart || action==='apply') {
         const pending=(await db.query("SELECT 1 FROM applications WHERE telegram_id=$1 AND status='pending'",[String(user)])).rowCount;
-        if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда.');return;}
-        if(unknownStart) {await say('🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',[[{text:'Подать заявку на заместителя',callback_data:'apply'}]]);return;}
+        if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда. Пока можешь прочитать /help — как подавать отчёты и получать выплаты.');return;}
+        if(unknownStart) {await say('🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',[[{text:'Подать заявку на заместителя',callback_data:'apply'}],[{text:'Как это работает',callback_data:'guide:how'},{text:'Премии и выплаты',callback_data:'guide:pay'}],[{text:'Как подать отчёт',callback_data:'guide:report'}]]);return;}
         if(actor) {await say('У тебя уже есть доступ. Нажми /start.');return;}
         await save('application','nickname',{});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;
       }

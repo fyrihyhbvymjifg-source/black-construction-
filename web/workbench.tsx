@@ -30,6 +30,8 @@ function TransferDialog({person,close,done}:{person:Balance;close:()=>void;done:
   const debt=chosen.reduce((n,r)=>n+Number(r.premium)-Number(r.paid_amount??0),0);
   const accounts=[...new Set(chosen.map(r=>r.account))];
   function pick(id:string,checked:boolean){setSelected(s=>checked?[...s,id]:s.filter(v=>v!==id));setAmount('');}
+  if(!value) return <Modal title={'Перевод · '+person.nickname} close={close}>{error?<Notice>{error}</Notice>:<p role="status">Загружаем начисления…</p>}</Modal>;
+  if(!value.length) return <Modal title={'Перевод · '+person.nickname} close={close}><Empty title="Нет неоплаченных отчётов" note="Обновите список выплат."/></Modal>;
   return <Modal title={'Перевод · '+person.nickname} close={close}>{error&&<Notice>{error}</Notice>}
     <ActionForm label="Записать фактический перевод" submit={async form=>{
       if(!selected.length)throw new Error('Выберите отчёты.');if(accounts.length!==1)throw new Error('Выберите отчёты с одним банковским счётом.');

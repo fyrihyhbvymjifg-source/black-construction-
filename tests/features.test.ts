@@ -38,16 +38,17 @@ test('Заявки, чат-отчёт, исправление, частичны�
     const reports=(await pool.query('SELECT * FROM reports')).rows;assert.equal(reports.length,1);first=reports[0].id;
     assert.equal(reports[0].account,'BANK-77');assert.equal(reports[0].cooldown,'15:51');
     assert.equal((await pool.query('SELECT count(*) FROM cooldown_reminders')).rows[0].count,'1');
-    assert.equal((await expect('/dashboard',deputy)).total.accrued,'0');
+    assert.equal((await expect('/dashboard',deputy)).total.accrued,'0');assert.equal((await expect('/dashboard')).total.profit,'0');
   });
   await t.test('редактирование до проверки сохраняет скрины и защищает от устаревшего решения',async()=>{
     await expect('/reports/'+first+'/complete',deputy,'POST',await form({requestId:randomUUID(),version:'1',kind:'high',account:'NEW-88',cooldown:'16:00'}));
     assert.equal((await pool.query('SELECT count(*) FROM evidence')).rows[0].count,'2');
     await expect('/reports/'+first+'/review',owner,'POST',{version:1,decision:'approved'},409);
     await expect('/reports/'+first+'/review',owner,'POST',{version:2,decision:'approved'});
+    assert.equal((await expect('/dashboard')).total.rent,'150000');assert.equal((await expect('/dashboard')).total.profit,'400000');
     await expect('/reports/'+first+'/complete',deputy,'POST',await form({requestId:randomUUID(),version:'2',kind:'medium',account:'HACK',cooldown:'16:00'}),409);
     await expect('/reports/'+first+'/undo',owner,'POST',{version:2,note:'Нажал случайно'});
-    assert.equal((await expect('/dashboard')).total.accrued,'0');
+    assert.equal((await expect('/dashboard')).total.accrued,'0');assert.equal((await expect('/dashboard')).total.profit,'0');
     await expect('/reports/'+first+'/review',owner,'POST',{version:3,decision:'approved'});
   });
   let second='';
@@ -64,16 +65,18 @@ test('Заявки, чат-отчёт, исправление, частичны�
     await expect('/transfers',deputy,'POST',await form(fields),403);
     const results=await Promise.all([expect('/transfers',owner,'POST',await form(fields,{proof:'#ffffff'})),expect('/transfers',owner,'POST',await form(fields,{proof:'#ffffff'}))]);assert.equal(results[0].id,results[1].id);
     balance=(await expect('/balances'))[0];assert.equal(balance.owed,'200000');assert.equal(balance.paid,'500000');
-    assert.equal((await expect('/dashboard')).total.paid,'500000');
+    assert.equal((await expect('/dashboard')).total.paid,'500000');assert.equal((await expect('/dashboard')).total.profit,'550000');
     await expect('/reports/'+second+'/undo',owner,'POST',{version:1,note:'Нельзя'},409);
     await expect('/transfers',owner,'POST',await form({...fields,requestId:randomUUID(),ids:second,amount:'200001'}),409);
     const proof=await call('/transfers/'+results[0].id+'/proof');assert.equal(proof.status,200);assert.equal((await call('/transfers/'+results[0].id+'/proof',other)).status,403);
     const rest={...fields,requestId:randomUUID(),ids:second,amount:'200000'};
     await expect('/transfers',owner,'POST',await form(rest));assert.equal((await expect('/balances'))[0].owed,'0');
-    await migrate(pool);assert.equal((await expect('/dashboard')).total.paid,'700000');
+    await migrate(pool);assert.equal((await expect('/dashboard')).total.paid,'700000');assert.equal((await expect('/dashboard')).total.profit,'550000');
   });
   await t.test('календарь, рейтинг, напоминания и удаление сохраняют учёт',async()=>{
     assert.equal((await expect('/ranking?days=7'))[0].count,2);
+    await message(owner,'/прибыль');assert.match(sent.at(-1)!.payload.text,/чистая прибыль: 550.000/s);
+    await button(deputy,'finance:summary');assert.match(sent.at(-1)!.payload.text,/Доступно владельцу/);
     await expect('/owner/team',other,'GET',undefined,403);
     await expect('/transfers',other,'GET',undefined,403);
     const month=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Europe/Moscow'}).format(new Date());

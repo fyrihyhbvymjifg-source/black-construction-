@@ -1,8 +1,9 @@
 export type Kind = 'high' | 'medium';
 export type Status = 'active' | 'submitted' | 'revision' | 'approved' | 'rejected';
-export type Totals = { total: number; high: number; medium: number; revenue: string; accrued: string; paid: string };
+export type Totals = { total: number; high: number; medium: number; revenue: string; rent: string; profit: string; accrued: string; paid: string };
 export type Report = {
   id: string; kind: Kind; status: Status; nickname: string; deputy_id: string; started_at: string; ended_at: string | null;
+  rent?:string; revenue?:string;
   telegram_chat?: string; telegram_message?: number; source_chat?: string; source_message?: number; paid_amount?: string;
   account: string; cooldown: string | null; balance_before: string | null; balance_after: string | null; version: number; review_note: string;
   comment: string; premium: string | null; paid_at: string | null; authorized_at: string | null; has_end: boolean;
@@ -21,8 +22,8 @@ export type Settings = {
 export type Dashboard = {
   actor: { id: string; name: string; role: 'owner' | 'deputy' };
   company: { name: string; timezone: string };
-  rates: Record<Kind, { label: string; revenue: number; premium: number }>;
-  total: Totals; period: Totals; points: { day: string; value: string; premium: string }[];
+  rates: Record<Kind, { label: string; revenue: number; rent: number; premium: number }>;
+  total: Totals; period: Totals; points: { day: string; value: string; profit: string; premium: string }[];
   active: Report | null; profile: Deputy | null; reports: Report[]; more: boolean; payments: Report[];
   morePayments: boolean; reviewCount: number; serverTime: string;
 };

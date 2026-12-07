@@ -92,7 +92,7 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   await dialog.getByRole('img',{name:'Начало стройки'}).waitFor();
   await dialog.getByRole('img',{name:'Завершение стройки'}).waitFor();
   await dialog.getByRole('button',{name:'Одобрить и начислить премию'}).click();
-  await ownerPage.getByText('Отчёт одобрен',{exact:true}).waitFor();
+  await ownerPage.getByText(/Отчёт одобрен · Чистая прибыль/).waitFor();
   await navigation(ownerPage,true,'Выплаты');
   await ownerPage.getByRole('button',{name:'Разрешить',exact:true}).click();
   await ownerPage.getByRole('dialog').getByRole('button',{name:'Разрешить выплату',exact:true}).click();
@@ -147,12 +147,15 @@ test('Мобильный профиль, календарь и частична�
   const {page:ownerPhone,errors:ownerErrors}=await open(ownerContext,app.url+'?view=payments',owner);
   await ownerPhone.getByRole('button',{name:'Оформить перевод',exact:true}).click();
   const dialog=ownerPhone.getByRole('dialog',{name:'Перевод · Mobile_Builder'});
-  await dialog.getByRole('checkbox').first().check();
+  await dialog.locator('.payment-choice input').first().check();
   await dialog.getByLabel('Сумма перевода').fill('100000');
   await dialog.getByLabel('Скриншот перевода (необязательно)').setInputFiles({name:'paid.png',mimeType:'image/png',buffer:await image('#456789')});
   await dialog.getByLabel('Я уже перевёл указанную сумму в игре').check();
   if(process.env.BC_DESIGN_SCREENSHOTS)await ownerPhone.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/partial-transfer.png',animations:'disabled'});
+  const transferResponse=ownerPhone.waitForResponse(response=>response.url().endsWith('/api/transfers')&&response.request().method()==='POST');
   await dialog.getByRole('button',{name:'Записать фактический перевод'}).click();
+  const transferResult=await transferResponse;
+  assert.equal(transferResult.status(),200,await transferResult.text());
   await ownerPhone.getByText('Перевод записан',{exact:true}).waitFor();
   const balances=await (await app.call('/balances')).json();assert.equal(balances[0].owed,'150000');
   await ownerPhone.getByRole('button',{name:'Скрин',exact:true}).click();

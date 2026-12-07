@@ -132,8 +132,8 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     await expect(action('/reports/'+second+'/review',{version:1,decision:'approved'}));
     await expect(action('/reports/'+third+'/review',{version:1,decision:'rejected',note:'Проверка отклонения'}));
     const data = await expect(call('/dashboard?filter=approved'));
-    assert.deepEqual(data.total,{total:2,high:1,medium:1,revenue:'1500000',accrued:'700000',paid:'450000'});
-    assert.equal(Number(data.total.revenue)-Number(data.total.accrued),800000);
+    assert.deepEqual(data.total,{total:2,high:1,medium:1,revenue:'1500000',rent:'250000',profit:'550000',accrued:'700000',paid:'450000'});
+    assert.equal(Number(data.total.profit),550000);
     assert.equal(Number(data.total.revenue)-Number(data.total.paid),1050000);
     assert.equal(data.reports.length,2);
     assert.equal(data.points.length,7);
@@ -255,7 +255,7 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   const withStatus = captured.find(event=>event.method==='editMessageText');
   assert.match(JSON.stringify(withStatus?.payload),/Общая сумма: 250.*Принят и учтён в прибыли/);
   const totals = (await (await call('/dashboard')).json()).total;
-  assert.equal(Number(totals.revenue)-Number(totals.accrued),250000);
+  assert.equal(Number(totals.profit),150000);
 
   const entries = {requestId:randomUUID(),account:'Мой игровой банк 330772',kind:'high',cooldown:'22:05'};
   const attachments = {start:'#13b03c',end:'#6d53ff'};

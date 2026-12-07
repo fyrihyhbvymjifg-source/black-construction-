@@ -4,8 +4,8 @@ import { Problem } from './auth.js';
 import { schema } from './schema.js';
 
 export const rates = {
-  high: { label: 'Высокая', revenue: 1_000_000, premium: 450_000 },
-  medium: { label: 'Средняя', revenue: 500_000, premium: 250_000 },
+  high: { label: 'Высокая', revenue: 1_000_000, rent: 150_000, premium: 450_000 },
+  medium: { label: 'Средняя', revenue: 500_000, rent: 100_000, premium: 250_000 },
 } as const;
 export type Kind = keyof typeof rates;
 export type Actor = { id: string; name: string; role: 'owner' | 'deputy' };
@@ -197,12 +197,12 @@ export async function review(db: PoolClient, actor: Actor, id: string, version: 
   await db.query(`UPDATE reports SET status=$2,review_note=$3,
     approved_at=CASE WHEN $2='approved' THEN now() END WHERE id=$1`, [id, decision, note]);
   if (decision === 'approved') {
-    await db.query('INSERT INTO payouts(report_id,deputy_id,amount) VALUES($1,$2,$3)',
-      [id, row.deputy_id, rates[row.kind as Kind].premium]);
+    await db.query('INSERT INTO payouts(report_id,deputy_id,amount,revenue,rent) VALUES($1,$2,$3,$4,$5)',
+      [id, row.deputy_id, rates[row.kind as Kind].premium, rates[row.kind as Kind].revenue, rates[row.kind as Kind].rent]);
   }
   await enqueue(db, `decision:${id}:${version}`, 'decision', { id, deputy: row.deputy_id, decision, note });
   await audit(db, actor.id, decisions[decision], { report: id, note });
-  return decisions[decision];
+  return decision==='approved' ? `${decisions[decision]} · Чистая прибыль +${(rates[row.kind as Kind].revenue-rates[row.kind as Kind].rent-rates[row.kind as Kind].premium).toLocaleString('ru-RU')} ₽` : decisions[decision];
 }
 
 export async function payout(db: PoolClient, actor: Actor, id: string, step: 'authorize' | 'pay') {
@@ -217,7 +217,7 @@ export async function payout(db: PoolClient, actor: Actor, id: string, step: 'au
   await audit(db, actor.id, step === 'authorize' ? 'Выплата разрешена' : 'Выплата подтверждена', { report: id, amount: row.amount });
 }
 
-export const reportSelect = `SELECT r.*,d.nickname, p.amount AS premium,p.authorized_at,p.paid_at,p.paid_amount,
+export const reportSelect = `SELECT r.*,d.nickname, p.amount AS premium,p.revenue AS revenue,p.rent AS rent,p.authorized_at,p.paid_at,p.paid_amount,
   EXISTS(SELECT 1 FROM evidence e WHERE e.report_id=r.id AND e.stage='end') AS has_end
   FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id LEFT JOIN payouts p ON p.report_id=r.id`;
 
@@ -225,7 +225,9 @@ export function summarySql() {
   return `SELECT count(*)::int AS total,
     count(*) FILTER(WHERE kind='high')::int AS high,
     count(*) FILTER(WHERE kind='medium')::int AS medium,
-    coalesce(sum(CASE kind WHEN 'high' THEN ${rates.high.revenue} ELSE ${rates.medium.revenue} END),0)::text AS revenue,
+    coalesce(sum(p.revenue),0)::text AS revenue,
+    coalesce(sum(p.rent),0)::text AS rent,
+    coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
     coalesce(sum(p.amount),0)::text AS accrued,
     coalesce(sum(p.paid_amount),0)::text AS paid
     FROM reports r JOIN payouts p ON p.report_id=r.id `;
@@ -244,7 +246,8 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
     db.query(summary + `WHERE ($1::text IS NULL OR r.deputy_id=$1)
       AND (r.approved_at AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3::int`, [scope, settings.timezone, days]),
     db.query(`WITH days AS (SELECT ((now() AT TIME ZONE $2)::date - n) AS day FROM generate_series(0,$3::int-1) n)
-      SELECT to_char(day,'YYYY-MM-DD') AS day, coalesce(sum(CASE r.kind WHEN 'high' THEN ${rates.high.revenue} WHEN 'medium' THEN ${rates.medium.revenue} ELSE 0 END),0)::text AS value,
+      SELECT to_char(day,'YYYY-MM-DD') AS day, coalesce(sum(p.revenue),0)::text AS value,
+        coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
         coalesce(sum(p.amount),0)::text AS premium
       FROM days LEFT JOIN reports r ON (r.approved_at AT TIME ZONE $2)::date=day AND ($1::text IS NULL OR r.deputy_id=$1)
       LEFT JOIN payouts p ON p.report_id=r.id GROUP BY day ORDER BY day`, [scope, settings.timezone, days]),

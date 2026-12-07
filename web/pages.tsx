@@ -18,15 +18,16 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
   const total = data?.total;
   const active = data?.active;
   const revenue = Number(total?.revenue ?? 0);
+  const rent = Number(total?.rent ?? 0);
   const accrued = Number(total?.accrued ?? 0);
   const paid = Number(total?.paid ?? 0);
   const metrics = {
-    profit:{icon:TrendingUp,label:'Общая прибыль',note:'Оборот за вычетом премий',value:revenue-accrued,tone:'gold',
-      rows:[['Оборот',revenue],['Начислено премий',accrued]]},
+    profit:{icon:TrendingUp,label:'Общая прибыль',note:'Доход минус аренда и премии',value:revenue-rent-accrued,tone:'gold',
+      rows:[['Оборот',revenue],['Аренда',rent],['Начислено премий',accrued]]},
     revenue:{icon:Landmark,label:'Оборот компании',note:'Доход по одобренным стройкам',value:revenue,tone:'blue',
       rows:[['Высокие стройки',(total?.high ?? 0)*(data?.rates.high.revenue ?? 0)],['Средние стройки',(total?.medium ?? 0)*(data?.rates.medium.revenue ?? 0)]]},
-    treasury:{icon:Wallet,label:'Казна компании',note:'Оборот за вычетом выплат',value:revenue-paid,tone:'green',
-      rows:[['Оборот',revenue],['Выплачено в игре',paid],['Осталось выплатить',accrued-paid]]},
+    treasury:{icon:Wallet,label:'Казна компании',note:'Доход минус аренда и выплаты',value:revenue-rent-paid,tone:'green',
+      rows:[['Оборот',revenue],['Аренда',rent],['Выплачено в игре',paid],['Осталось выплатить',accrued-paid]]},
     owed:{icon:Banknote,label:personal?'Ожидает выплаты':'К выплате',note:personal?'Начисленные премии к выплате':'Долг перед заместителями',value:accrued-paid,tone:'blue',
       rows:[['Начислено премий',accrued],['Выплачено в игре',paid]]},
     accrued:{icon:TrendingUp,label:'Начислено премий',note:'По одобренным отчётам',value:accrued,tone:'gold',
@@ -74,6 +75,7 @@ export function ReportDialog({ report, data, close, refresh, next, edit }: {repo
     <ol className="report-timeline" aria-label="Статус отчёта"><li className="done">Создан</li><li className={report.ended_at?'done':''}>Отправлен</li><li className={['approved','rejected','revision'].includes(report.status)?'done':''}>{report.status==='rejected'?'Отклонён':report.status==='revision'?'Доработка':'Проверен'}</li><li className={report.paid_at?'done':''}>Выплачен</li></ol><dl className="details">
       {report.ended_at && <div><dt>Дата отчёта</dt><dd>{dt(report.ended_at,data.company.timezone)}</dd></div>}
       <div><dt>Игровой счёт</dt><dd>{report.account}</dd></div>
+      {owner&&<><div><dt>Доход</dt><dd>{rub(report.revenue??data.rates[report.kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(report.rent??data.rates[report.kind].rent)}</dd></div><div><dt>{report.status==='approved'?'Учтённая чистая прибыль':'Прибыль после одобрения'}</dt><dd>{rub(Number(report.revenue??data.rates[report.kind].revenue)-Number(report.rent??data.rates[report.kind].rent)-Number(report.premium??data.rates[report.kind].premium))}</dd></div></>}
       {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
       <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? data.rates[report.kind].premium)}</dd></div>
     </dl>
@@ -187,10 +189,10 @@ export function Team({ timezone, notify }: {timezone:string;notify:(message:stri
 }
 
 export function SettingsPage({ refresh }: {refresh:Refresh}) {
-  const {value,error} = useResource<Settings>('/owner/settings');
+  const {value,error,reload} = useResource<Settings>('/owner/settings');
   if (!value) return <ResourceState error={error}/>;
   return <Panel title="Компания и Telegram" subtitle="Темы группы и расписание сводок" action={<Settings2 size={20} className="muted"/>}>
-    <ActionForm submit={async form => {
+    <ActionForm key={[value.group_id,value.reports_topic,value.payments_topic,value.stats_topic].join(':')} submit={async form => {
       const read = (key:string)=>String(form.get(key)??'').trim();
       const topic = (key:string)=>read(key)?Number(read(key)):null;
       await api('/owner/settings','PUT',{name:read('name'),timezone:read('timezone'),groupId:read('group')||null,
@@ -200,11 +202,12 @@ export function SettingsPage({ refresh }: {refresh:Refresh}) {
       <label>Название компании<input name="name" defaultValue={value.name} maxLength={60} required/></label>
       <label>Часовой пояс<input name="timezone" defaultValue={value.timezone} required placeholder="Europe/Moscow"/></label>
       <label>ID группы<input name="group" defaultValue={value.group_id??''} placeholder="-100…" pattern="-[0-9]{1,16}"/></label>
-      <p className="muted">Отправьте /id боту в нужной теме. Пустое поле темы означает общую ленту.</p>
+      <p className="muted">Отправьте /id боту в нужной теме. Для автоматического создания выдайте боту право «Управление темами». Сводки и выплаты не отправляются в General.</p>
       <div className="form-grid">{([['reports','Отчёты',value.reports_topic],['payments','Выплаты',value.payments_topic],['stats','Сводки',value.stats_topic]] as const).map(([key,title,topic])=>
         <label key={key}>Тема «{title}»<input name={key} type="number" min="1" defaultValue={topic??''}/></label>)}</div>
       <label>Час сводки (0–23)<input name="hour" type="number" min="0" max="23" required defaultValue={value.stats_hour}/></label>
     </ActionForm>
+    <div className="topic-setup"><ActionForm label="Создать и подключить темы Telegram" submit={async()=>{await api('/owner/topics','POST',{});await reload();await refresh('Темы подключены');}}><p className="muted">Сначала сохраните ID группы. Бот создаст только недостающие темы, уже назначенные сохранит.</p></ActionForm></div>
   </Panel>;
 }
 
@@ -232,14 +235,14 @@ export function History({ timezone }: {timezone:string}) {
 
 export function AnalyticsPage({data,days,setDays,select}: {data:Dashboard;days:number;setDays:(days:number)=>void;select:(r:Report)=>void}) {
   const personal=data.actor.role==='deputy';
-  const revenue=Number(data.period.revenue), premium=Number(data.period.accrued);
+  const revenue=Number(data.period.revenue), premium=Number(data.period.accrued), rent=Number(data.period.rent);
   return <>
     <Panel title={personal?'Моя статистика':'Результаты компании'} subtitle={`За последние ${days} дней · по одобренным отчётам`} action={<div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} aria-pressed={n===days} onClick={()=>setDays(n)}>{n} дн.</button>)}</div>}>
-      <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
-      <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
+      <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-rent-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
+      <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rent)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-rent-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
     </Panel>
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
     <ActivityCalendar data={data} select={select}/><Ranking/>
-    <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
+    <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(data.rates[kind].rent)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].rent-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
   </>;
 }

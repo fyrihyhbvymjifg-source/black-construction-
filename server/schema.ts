@@ -180,4 +180,11 @@ CREATE TABLE IF NOT EXISTS cooldown_reminders (
  due_at timestamptz NOT NULL, delivered_at timestamptz
 );
 
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS revenue bigint;
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS rent bigint;
+UPDATE payouts p SET revenue=CASE r.kind WHEN 'high' THEN 1000000 ELSE 500000 END,
+  rent=CASE r.kind WHEN 'high' THEN 150000 ELSE 100000 END
+  FROM reports r WHERE r.id=p.report_id AND (p.revenue IS NULL OR p.rent IS NULL);
+ALTER TABLE payouts ALTER COLUMN revenue SET NOT NULL;
+ALTER TABLE payouts ALTER COLUMN rent SET NOT NULL;
 `;
