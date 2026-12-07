@@ -142,4 +142,42 @@ CREATE TABLE IF NOT EXISTS bot_state (
   next_update bigint NOT NULL DEFAULT 0
 );
 INSERT INTO bot_state DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE deputies ADD COLUMN IF NOT EXISTS account text NOT NULL DEFAULT '';
+ALTER TABLE deputies ADD COLUMN IF NOT EXISTS removed_at timestamptz;
+ALTER TABLE deputies ADD COLUMN IF NOT EXISTS remind_cooldown boolean NOT NULL DEFAULT false;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS telegram_chat text;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS telegram_message integer;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS source_chat text;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS source_message integer;
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS paid_amount bigint NOT NULL DEFAULT 0;
+UPDATE payouts SET paid_amount=amount WHERE paid_at IS NOT NULL AND paid_amount=0;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conname='payout_paid_amount_bounds') THEN
+ ALTER TABLE payouts ADD CONSTRAINT payout_paid_amount_bounds CHECK (paid_amount>=0 AND paid_amount<=amount);
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS applications (
+ id uuid PRIMARY KEY, telegram_id text NOT NULL, nickname text NOT NULL, experience text NOT NULL,
+ availability text NOT NULL, status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected')),
+ created_at timestamptz NOT NULL DEFAULT now(), decided_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS applications_pending ON applications(telegram_id) WHERE status='pending';
+CREATE TABLE IF NOT EXISTS chat_sessions (
+ telegram_id text PRIMARY KEY, flow text NOT NULL, step text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS chat_receipts (update_id bigint PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS transfers (
+ id uuid PRIMARY KEY, request_id uuid NOT NULL UNIQUE, deputy_id text NOT NULL REFERENCES deputies,
+ amount bigint NOT NULL CHECK(amount>0), account text NOT NULL, proof_file_id text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS transfer_items (
+ transfer_id uuid NOT NULL REFERENCES transfers, report_id uuid NOT NULL REFERENCES reports,
+ amount bigint NOT NULL CHECK(amount>0), PRIMARY KEY(transfer_id,report_id)
+);
+CREATE TABLE IF NOT EXISTS cooldown_reminders (
+ report_id uuid PRIMARY KEY REFERENCES reports, deputy_id text NOT NULL REFERENCES deputies,
+ due_at timestamptz NOT NULL, delivered_at timestamptz
+);
+
 `;

@@ -1,0 +1,106 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { Problem } from './auth.js';
+import { actorFor, completedReport, cooldownPattern, enqueue, rates, transaction, type Kind, type TelegramPhoto } from './domain.js';
+import { decideApplication } from './features.js';
+import type { TelegramCall, Update } from './bot.js';
+
+type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string};
+const keyboard=(buttons:{text:string;callback_data:string}[][])=>({inline_keyboard:buttons});
+export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:Update):Promise<boolean> {
+  const cb=update.callback_query, msg=update.message;
+  const user=cb?.from.id ?? msg?.from?.id;
+  const chat=cb?.message?.chat ?? msg?.chat;
+  if(!user || chat?.type!=='private') return false;
+  const text=(msg?.text??'').trim();
+  const cmd=text.split(/\s/)[0].split('@')[0].toLowerCase().replaceAll('ё','е');
+  const action=cb?.data??'';
+  const applicant=action==='apply' || action.startsWith('application:');
+  const reportStart=['/отчет','/report'].includes(cmd) || (cmd==='/start' && text.endsWith(' report')) || action==='report:new';
+  const session=(await pool.query("SELECT * FROM chat_sessions WHERE telegram_id=$1 AND updated_at>now()-interval '24 hours'",[String(user)])).rows[0];
+  let actor: Awaited<ReturnType<typeof actorFor>> | undefined;
+  try { actor=await actorFor(pool,{id:String(user),name:''},owner); } catch(error) { if(!(error instanceof Problem)) throw error; }
+  const unknownStart=cmd==='/start' && !actor;
+  if(!unknownStart && !applicant && !reportStart && !action.startsWith('flow:') && !session) return false;
+  if(cmd==='/start' && actor && !reportStart) {await pool.query('DELETE FROM chat_sessions WHERE telegram_id=$1',[String(user)]);return false;}
+  if(cb) await send('answerCallbackQuery',{callback_query_id:cb.id});
+  try {
+    await transaction(pool,async db=>{
+      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 847))',[String(user)]);
+      if(!(await db.query('INSERT INTO chat_receipts(update_id) VALUES($1) ON CONFLICT DO NOTHING',[update.update_id])).rowCount) return;
+      const say=async(message:string,buttons?:{text:string;callback_data:string}[][])=>{
+        await send('sendMessage',{chat_id:user,text:message,...(buttons?{reply_markup:keyboard(buttons)}:{})});
+      };
+      const save=async(flow:string,step:string,data:Draft)=>db.query(`INSERT INTO chat_sessions(telegram_id,flow,step,data) VALUES($1,$2,$3,$4)
+        ON CONFLICT(telegram_id) DO UPDATE SET flow=excluded.flow,step=excluded.step,data=excluded.data,updated_at=now()`,[String(user),flow,step,data]);
+      const end=()=>db.query('DELETE FROM chat_sessions WHERE telegram_id=$1',[String(user)]);
+      if(action.startsWith('application:')) {
+        if(String(user)!==owner) throw new Problem(403,'Решение принимает владелец.');
+        const match=/^application:(yes|no):([a-f0-9-]{36})$/.exec(action);
+        if(!match) throw new Problem(400,'Некорректная заявка.');
+        await decideApplication(db,{id:owner,name:'',role:'owner'},match[2],match[1]==='yes');
+        await say(match[1]==='yes'?'Заявка принята. Доступ заместителю открыт.':'Заявка отклонена.');
+        if(cb?.message) await send('editMessageReplyMarkup',{chat_id:user,message_id:cb.message.message_id,reply_markup:keyboard([])});
+        return;
+      }
+      if(unknownStart || action==='apply') {
+        const pending=(await db.query("SELECT 1 FROM applications WHERE telegram_id=$1 AND status='pending'",[String(user)])).rowCount;
+        if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда.');return;}
+        if(unknownStart) {await say('🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',[[{text:'Подать заявку на заместителя',callback_data:'apply'}]]);return;}
+        if(actor) {await say('У тебя уже есть доступ. Нажми /start.');return;}
+        await save('application','nickname',{});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;
+      }
+      if(action==='flow:cancel' || cmd==='/отмена' || cmd==='/cancel') {await end();await say('Форма закрыта. /start — меню.');return;}
+      if(reportStart) {
+        const current=await actorFor(db,{id:String(user),name:''},owner,true);
+        if(current.role!=='deputy') throw new Problem(403,'Отчёт подаёт заместитель.');
+        const profile=(await db.query('SELECT account FROM deputies WHERE telegram_id=$1',[current.id])).rows[0];
+        await save('report','kind',{requestId:randomUUID(),account:profile.account,photos:[]});
+        await say('📝 Новый отчёт\nВыбери тип завершённой стройки.',[[{text:'Высокая · премия 450 000 ₽',callback_data:'flow:high'}],[{text:'Средняя · премия 250 000 ₽',callback_data:'flow:medium'}],[{text:'Отмена',callback_data:'flow:cancel'}]]);return;
+      }
+      const current=(await db.query("SELECT * FROM chat_sessions WHERE telegram_id=$1 AND updated_at>now()-interval '24 hours' FOR UPDATE",[String(user)])).rows[0];
+      if(!current) {await say('Форма устарела. Начни заново: /start или /отчёт.');return;}
+      const d=current.data as Draft;
+      const valid=(value:string,max:number)=>value.length>0&&value.length<=max&&!value.startsWith('/');
+      if(current.flow==='application') {
+        if(current.step==='nickname') {if(!valid(text,40)) throw new Problem(400,'Напиши игровой ник: от 1 до 40 символов.');d.nickname=text;await save('application','experience',d);await say('Расскажи о своём опыте в строительных компаниях (до 500 символов).');}
+        else if(current.step==='experience') {if(!valid(text,500)) throw new Problem(400,'Напиши об опыте: от 1 до 500 символов.');d.experience=text;await save('application','availability',d);await say('Когда обычно играешь и сколько строек готов делать за неделю? (до 200 символов)');}
+        else if(current.step==='availability') {if(!valid(text,200)) throw new Problem(400,'Напиши доступное время и активность, до 200 символов.');d.availability=text;await save('application','confirm',d);await say(`Проверь заявку\nНик: ${d.nickname}\nОпыт: ${d.experience}\nАктивность: ${d.availability}`,[[{text:'Отправить владельцу',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'apply'}]]);}
+        else if(current.step==='confirm' && action==='flow:confirm') {
+          const id=randomUUID();
+          await db.query('INSERT INTO applications(id,telegram_id,nickname,experience,availability) VALUES($1,$2,$3,$4,$5)',[id,String(user),d.nickname,d.experience,d.availability]);
+          await enqueue(db,'application:'+id,'application',{id,owner});await end();await say('Заявка отправлена владельцу. Решение придёт в этот чат.');
+        } else await say('Используй кнопки под заявкой.');
+        return;
+      }
+      const member=await actorFor(db,{id:String(user),name:''},owner,true);
+      if(member.role!=='deputy') throw new Problem(403,'Отчёт подаёт заместитель.');
+      if(current.step==='kind') {
+        if(!['flow:high','flow:medium'].includes(action)) throw new Problem(400,'Выбери тип стройки кнопкой.');
+        d.kind=action.slice(5) as Kind;await save('report','account',d);
+        await say('Напиши игровой банковский счёт.'+(d.account?'\nСохранённый счёт: '+d.account:''),d.account?[[{text:'Использовать сохранённый',callback_data:'flow:account'}]]:undefined);
+      } else if(current.step==='account') {
+        const value=action==='flow:account'?d.account??'':text;
+        if(!valid(value,64)||/^[_—–-]+$/u.test(value)) throw new Problem(400,'Введи свой банковский счёт, до 64 символов.');
+        d.account=value;await save('report','cooldown',d);await say('Когда заканчивается КД? Напиши время ЧЧ:ММ по часовому поясу компании.');
+      } else if(current.step==='cooldown') {
+        const value=text.replace(/^(\d):/,'0$1:');if(!cooldownPattern.test(value)) throw new Problem(400,'Время нужно в формате ЧЧ:ММ, например 09:30.');
+        d.cooldown=value;await save('report','photos',d);await say('Пришли два разных скриншота: начало и завершение. Можно одним альбомом.');
+      } else if(current.step==='photos') {
+        const photo=msg?.photo?.at(-1);if(!photo) throw new Problem(400,'Пришли скриншот как фото.');
+        d.photos??=[];if(d.photos.some(p=>p.uniqueId===photo.file_unique_id)) throw new Problem(400,'Это тот же скриншот. Пришли другой.');
+        d.photos.push({fileId:photo.file_id,uniqueId:photo.file_unique_id});
+        if(d.photos.length<2) {await save('report','photos',d);await say('Первый скриншот получен. Теперь второй.');return;}
+        await save('report','confirm',d);
+        await say(`Проверь отчёт\nНик: ${member.name}\nСчёт: ${d.account}\nСтройка: ${rates[d.kind!].label}\nПремия после одобрения: ${rates[d.kind!].premium.toLocaleString('ru-RU')} ₽\nОкончание КД: ${d.cooldown}\nСкриншотов: 2`,[[{text:'Отправить отчёт',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'report:new'},{text:'Отмена',callback_data:'flow:cancel'}]]);
+      } else if(current.step==='confirm' && action==='flow:confirm') {
+        const id=await completedReport(db,member,{requestId:d.requestId!,kind:d.kind!,account:d.account!,cooldown:d.cooldown!},async()=>[d.photos![0],d.photos![1]]);
+        await end();await say(`✅ Отчёт #${id.slice(0,8).toUpperCase()} отправлен на проверку. Премия будет начислена после одобрения.\n/start — кабинет`);
+      } else await say('Используй кнопки предпросмотра, чтобы отправить отчёт.');
+    });
+  } catch(error) {
+    if(!(error instanceof Problem)) throw error;
+    await send('sendMessage',{chat_id:user,text:error.message});
+  }
+  return true;
+}

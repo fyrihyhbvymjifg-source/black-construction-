@@ -1,3 +1,4 @@
+import { chatFlow } from './chat.js';
 import type { Pool } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -20,6 +21,7 @@ export type Update = {
 };
 type Outbox = { id: string; kind: string; data: Record<string, string>; progress: { album?: boolean } | null; attempts: number };
 const format = (n: unknown) => Number(n).toLocaleString('ru-RU') + ' ₽';
+const reportStatus = (status:string) => ({submitted:'На проверке',approved:'Принят и учтён в прибыли',rejected:'Отклонён',revision:'На доработке',active:'Черновик'} as Record<string,string>)[status] ?? status;
 const short = (id: string) => id.slice(0,8).toUpperCase();
 const target = (chat: string | number, topic?: number | null) => ({
   chat_id: chat, ...(topic && topic !== 1 ? { message_thread_id: topic } : {}),
@@ -109,6 +111,7 @@ function cabinetButton(publicUrl: string, label: string, view?: string) {
 }
 
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
+  if (await chatFlow(pool,send,config.OWNER_ID,update)) return;
   const button = update.callback_query;
   if (button) {
     const match = /^(a|r|v):([\da-f-]{36}):(\d{1,7})$/i.exec(button.data ?? '');
@@ -117,6 +120,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       await send('answerCallbackQuery', { callback_query_id: button.id, text: 'Действие доступно владельцу в группе компании.', show_alert: true });
       return;
     }
+    await pool.query('UPDATE reports SET telegram_chat=$2,telegram_message=$3 WHERE id=$1 AND telegram_message IS NULL',[match[2],String(button.message.chat.id),button.message.message_id]);
     const decision = callbackDecisions[match[1] as keyof typeof callbackDecisions];
     const note = decision === 'revision' ? 'Проверьте отчёт и отправьте его повторно.' : '';
     let answer: string;
@@ -128,22 +132,6 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       return;
     }
     await send('answerCallbackQuery', { callback_query_id: button.id, text: answer });
-    try {
-      const message = {
-        chat_id: button.message.chat.id,
-        message_id: button.message.message_id,
-        reply_markup: { inline_keyboard: [] },
-      };
-      if (button.message.text) {
-        const status = decision === 'approved' ? 'Принят и учтён в прибыли' : answer;
-        const report = (await pool.query('SELECT deputy_id FROM reports WHERE id=$1', [match[2]])).rows[0];
-        const amount = format(await deputyDebt(pool,report.deputy_id));
-        const text = button.message.text.replace(/^5\. Общая сумма:.*$/mu, '5. Общая сумма: ' + amount);
-        await send('editMessageText', { ...message, text: text + '\n\nСтатус: ' + status });
-      } else {
-        await send('editMessageReplyMarkup', message);
-      }
-    } catch (error) { if (!(error instanceof TelegramError) || error.apiCode !== 400) throw error; }
     return;
   }
   const msg = update.message;
@@ -154,7 +142,9 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   const group = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
   const topic = msg.message_thread_id === 1 ? 0 : (msg.message_thread_id ?? 0);
   if (group && reportCommand) {
-    const prompt = await send<{message_id?:number}>('sendMessage', { ...destination, text: reportForm,
+    const profile=(await pool.query('SELECT nickname,account FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL',[String(msg.from.id)])).rows[0];
+    const template=profile?reportForm.replace('ваш игровой ник',()=>profile.nickname).replace('Банковский счёт: ___',()=> 'Банковский счёт: '+(profile.account||'___')):reportForm;
+    const prompt = await send<{message_id?:number}>('sendMessage', { ...destination, text: template,
       reply_markup: { inline_keyboard: [[{ text:'Открыть форму в боте', url:'https://t.me/BlackConstructionManagerBot?start=report' }]] },
     });
     const ids = [msg.message_id,prompt?.message_id].filter((id):id is number=>typeof id==='number' && id>0);
@@ -225,6 +215,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
           : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
       reply_markup:{inline_keyboard:[
         [button('📊 Открыть кабинет')],
+        ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:new'},button('👤 Мой профиль','profile')]]),
         owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
           : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
         owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
@@ -236,6 +227,11 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
 
 export async function scheduleStats(pool: Pool, now = new Date()) {
   await transaction(pool, async db => {
+    const due=await db.query('SELECT * FROM cooldown_reminders WHERE due_at<=$1 AND delivered_at IS NULL FOR UPDATE',[now]);
+    for(const reminder of due.rows) {
+      await enqueue(db,`cooldown:${reminder.report_id}:${new Date(reminder.due_at).toISOString()}`,'cooldown',{deputy:reminder.deputy_id,text:`⏰ КД по отчёту #${short(reminder.report_id)} закончился.`});
+      await db.query('UPDATE cooldown_reminders SET delivered_at=now() WHERE report_id=$1',[reminder.report_id]);
+    }
     const state = (await db.query(`SELECT group_id,timezone,stats_hour,
       to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD') AS day,
       extract(hour FROM $1::timestamptz AT TIME ZONE timezone)::int AS hour,
@@ -294,13 +290,14 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
           row.cooldown ? `6. Окончание КД: ${row.cooldown}` : `6. Завершение: ${time.format(row.ended_at)}`,
           ...(row.comment ? ['Комментарий: ' + row.comment] : []),
         ].join('\n');
-        await send('sendMessage', { ...chat, text: description,
-          ...(attached ? { reply_parameters: {message_id:Number(data.sourceMessage),allow_sending_without_reply:true} } : {}),
+        const published = await send<{message_id:number}>(row.telegram_message && row.telegram_chat===settings.group_id ? 'editMessageText':'sendMessage', { ...chat, ...(row.telegram_message && row.telegram_chat===settings.group_id ? {message_id:row.telegram_message}:{}), text: description+'\n\nСтатус: '+reportStatus(row.status)+(row.review_note?'\n'+row.review_note:''),
+          ...(attached && !row.telegram_message ? { reply_parameters: {message_id:Number(data.sourceMessage),allow_sending_without_reply:true} } : {}),
           ...(row.status === 'submitted' ? { reply_markup: { inline_keyboard: [[
           { text: 'Принять', callback_data: `a:${data.id}:${data.version}` },
           { text: 'Отклонить', callback_data: `r:${data.id}:${data.version}` },
           { text: 'На доработку', callback_data: `v:${data.id}:${data.version}` },
         ]] } } : {}) });
+        if(published?.message_id) await db.query('UPDATE reports SET telegram_chat=$2,telegram_message=$3 WHERE id=$1',[data.id,settings.group_id,published.message_id]);
         const before = new Date(row.submitted_at).toISOString();
         const topic = settings.reports_topic ?? 0;
         const prompts = await db.query(`SELECT 1 FROM telegram_report_prompts
@@ -321,9 +318,36 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
         }
         await db.query(`DELETE FROM telegram_report_prompts
           WHERE chat_id=$1 AND topic_id=$2 AND author_id=$3 AND created_at<=$4`, keys);
+      } else if(event.kind==='application') {
+        const row=(await db.query('SELECT * FROM applications WHERE id=$1',[data.id])).rows[0];
+        if(row?.status==='pending') await send('sendMessage',{chat_id:data.owner,text:`👤 Заявка на заместителя\nНик: ${row.nickname}\nTelegram ID: ${row.telegram_id}\nОпыт: ${row.experience}\nАктивность: ${row.availability}`,reply_markup:{inline_keyboard:[[{text:'Принять',callback_data:'application:yes:'+row.id},{text:'Отклонить',callback_data:'application:no:'+row.id}]]}});
+      } else if(event.kind==='personal' || event.kind==='cooldown') {
+        let allowed=true;
+        if(event.kind==='cooldown') allowed=Boolean((await db.query('SELECT 1 FROM deputies WHERE telegram_id=$1 AND remind_cooldown AND NOT blocked AND removed_at IS NULL',[data.deputy])).rowCount);
+        if(allowed) try {await send('sendMessage',{chat_id:data.deputy,text:data.text});} catch(error) {if(!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;}
+      } else if(event.kind==='transfer') {
+        const text=`💳 Перевод подтверждён: ${format(data.amount)}\nНомер: #${short(data.id)}`;
+        if(settings.group_id && !event.progress?.album) {
+          const person=(await db.query('SELECT nickname FROM deputies WHERE telegram_id=$1',[data.deputy])).rows[0];
+          await send(data.proof?'sendPhoto':'sendMessage',{...target(settings.group_id,settings.payments_topic),...(data.proof?{photo:data.proof,caption:text+'\n'+person.nickname}:{text:text+'\n'+person.nickname})});
+          await db.query(`UPDATE outbox SET progress='{"album":true}' WHERE id=$1`,[event.id]);return true;
+        }
+        try {await send('sendMessage',{chat_id:data.deputy,text});} catch(error) {if(!(error instanceof TelegramError)||![400,403].includes(error.apiCode)) throw error;}
       } else if (event.kind === 'decision' || event.kind === 'payout') {
+        if(event.kind==='decision' || event.kind==='payout') {
+          const row=(await db.query(reportSelect+' WHERE r.id=$1',[data.id])).rows[0];
+          if(!row || (event.kind==='decision' && row.status!==data.decision) ||
+            (event.kind==='payout' && (!row.premium || (data.step==='pay'?!row.paid_at:!row.authorized_at)))) {
+            await complete();return true;
+          }
+          if(row?.telegram_message && row.telegram_chat) {
+            const status=reportStatus(row.status);
+            const text=`Отчёт #${short(row.id)}\n1. Nick_Name: ${row.nickname}\n2. Банковский счёт: ${row.account}\n3. Стройка: ${rates[row.kind as Kind].label}\n4. Сумма за стройку: ${format(rates[row.kind as Kind].premium)}\n5. Общая сумма: ${format(await deputyDebt(db,row.deputy_id))}\n6. Окончание КД: ${row.cooldown??'—'}\n\nСтатус: ${status}\n${row.review_note||''}${row.premium?'\nВыплачено по отчёту: '+format(row.paid_amount??0):''}`;
+            try {await send('editMessageText',{chat_id:row.telegram_chat,message_id:row.telegram_message,text,reply_markup:{inline_keyboard:row.status==='submitted'?[[{text:'Принять',callback_data:`a:${row.id}:${row.version}`},{text:'Отклонить',callback_data:`r:${row.id}:${row.version}`},{text:'На доработку',callback_data:`v:${row.id}:${row.version}`}]]:[]}});}catch(error){if(!(error instanceof TelegramError)||error.apiCode!==400)throw error;}
+          }
+        }
         const message = event.kind === 'decision'
-          ? `${decisions[data.decision as keyof typeof decisions]} · #${short(data.id)}${data.note ? '\n' + data.note : ''}`
+          ? `${data.decision==='submitted'?'Одобрение отменено':decisions[data.decision as keyof typeof decisions]} · #${short(data.id)}${data.note ? '\n' + data.note : ''}`
           : `${data.step === 'pay' ? 'Выплата подтверждена' : 'Выплата разрешена'} · #${short(data.id)} · ${format(data.amount)}`;
         if (event.kind === 'payout' && settings.group_id && !event.progress?.album) {
           const deputy = (await db.query('SELECT nickname FROM deputies WHERE telegram_id=$1', [data.deputy])).rows[0];
@@ -334,10 +358,14 @@ export async function deliverNext(pool: Pool, send: TelegramCall) {
         try { await send('sendMessage', { chat_id: data.deputy, text: message }); }
         catch (error) { if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error; }
       } else if (event.kind === 'stats' && settings.group_id) {
+        const leaders=Number(data.days)===7?(await db.query(`SELECT d.nickname,count(*)::int AS count FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id
+          WHERE r.status='approved' AND (r.approved_at AT TIME ZONE $3)::date >= $1::date - $2::int AND (r.approved_at AT TIME ZONE $3)::date < $1::date
+          GROUP BY d.telegram_id ORDER BY count DESC,d.nickname LIMIT 3`,[data.day,data.days,data.timezone])).rows:[];
+        const ranking=leaders.length?'\n\n🏆 Лучшие заместители\n'+leaders.map((r,i)=>`${i+1}. ${r.nickname} — ${r.count} строек`).join('\n'):'';
         const row = (await db.query(summarySql() + `WHERE (r.approved_at AT TIME ZONE $3)::date >= $1::date - $2::int
           AND (r.approved_at AT TIME ZONE $3)::date < $1::date`, [data.day,data.days,data.timezone])).rows[0];
         await send('sendMessage', { ...target(settings.group_id, settings.stats_topic), text:
-          `${Number(data.days) === 7 ? 'Еженедельная' : 'Ежедневная'} сводка · до ${data.day}\nВысокие: ${row.high} · Средние: ${row.medium}\nОборот: ${format(row.revenue)}\nПремии: ${format(row.accrued)}\nПрибыль: ${format(Number(row.revenue) - Number(row.accrued))}` });
+          `${Number(data.days) === 7 ? 'Еженедельная' : 'Ежедневная'} сводка · до ${data.day}\nВысокие: ${row.high} · Средние: ${row.medium}\nОборот: ${format(row.revenue)}\nПремии: ${format(row.accrued)}\nПрибыль: ${format(Number(row.revenue) - Number(row.accrued))}${ranking}` });
       }
       await complete();
     } catch (error) {

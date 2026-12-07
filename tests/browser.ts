@@ -125,3 +125,48 @@ test('Публичный экран: desktop и Android, навигация и �
     assert.deepEqual(errors,[]);
   }
 });
+
+test('Мобильный профиль, календарь и частичная выплата со скрином',async t=>{
+  const app=await setup();t.after(app.close);
+  const {form}=await import('./helpers.js');
+  const {randomUUID}=await import('node:crypto');
+  await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Mobile_Builder',weeklyNorm:5});
+  const response=await app.call('/reports/complete',deputy,'POST',await form({requestId:randomUUID(),kind:'medium',account:'BANK-22',cooldown:'20:15'},{start:'#123abc',end:'#abc123'}));
+  const report=await response.json();assert.equal(response.status,200);
+  await app.call('/reports/'+report.id+'/review',owner,'POST',{version:1,decision:'approved'});
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']});t.after(()=>browser.close());
+  const context=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(context,app.url+'?view=profile',deputy);
+  await page.getByRole('heading',{name:'Mobile_Builder',exact:true}).waitFor();
+  await page.getByLabel('Сохранённый игровой счёт').fill('BANK-23');
+  await page.getByLabel('Напоминать об окончании КД в личном чате').check();
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.getByText('Профиль сохранён',{exact:true}).waitFor();
+  await fits(page);
+  const ownerContext=await browser.newContext({...devices['Pixel 7']});
+  const {page:ownerPhone,errors:ownerErrors}=await open(ownerContext,app.url+'?view=payments',owner);
+  await ownerPhone.getByRole('button',{name:'Оформить перевод',exact:true}).click();
+  const dialog=ownerPhone.getByRole('dialog',{name:'Перевод · Mobile_Builder'});
+  await dialog.getByRole('checkbox').first().check();
+  await dialog.getByLabel('Сумма перевода').fill('100000');
+  await dialog.getByLabel('Скриншот перевода (необязательно)').setInputFiles({name:'paid.png',mimeType:'image/png',buffer:await image('#456789')});
+  await dialog.getByLabel('Я уже перевёл указанную сумму в игре').check();
+  if(process.env.BC_DESIGN_SCREENSHOTS)await ownerPhone.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/partial-transfer.png',animations:'disabled'});
+  await dialog.getByRole('button',{name:'Записать фактический перевод'}).click();
+  await ownerPhone.getByText('Перевод записан',{exact:true}).waitFor();
+  const balances=await (await app.call('/balances')).json();assert.equal(balances[0].owed,'150000');
+  await ownerPhone.getByRole('button',{name:'Скрин',exact:true}).click();
+  await ownerPhone.getByRole('img',{name:'Скриншот перевода'}).waitFor();
+  await ownerPhone.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+  await ownerPhone.goto(app.url+'?view=analytics');
+  await ownerPhone.getByRole('heading',{name:'Календарь активности'}).waitFor();
+  await ownerPhone.locator('.active-day').first().click();
+  await ownerPhone.getByRole('dialog').getByRole('button',{name:/Средняя · Mobile_Builder/}).click();
+  await ownerPhone.getByRole('img',{name:'Начало стройки',exact:true}).waitFor();
+  await ownerPhone.locator('.gallery-thumb').first().click();
+  const gallery=ownerPhone.getByRole('dialog',{name:'Начало стройки',exact:true});
+  await gallery.getByRole('button',{name:'Увеличить',exact:true}).click();
+  assert.ok(await gallery.locator('img').evaluate(img=>img.classList.contains('zoomed')));
+  await gallery.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await fits(ownerPhone);assert.deepEqual(errors,[]);assert.deepEqual(ownerErrors,[]);
+});

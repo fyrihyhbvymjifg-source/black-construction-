@@ -111,10 +111,10 @@ export function ReportList({ reports, timezone, select }: { reports: Report[]; t
     <span className="metric-icon gold"><FileText size={17}/></span><span className="row-label"><strong>{kindLabels[report.kind]} · {report.nickname}</strong><small>{dt(report.ended_at ?? report.started_at,timezone)}</small></span><StatusChip report={report}/><ArrowUpRight size={16} className="muted"/>
   </button>)}</div>;
 }
-export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+export function Modal({ title, children, close, fullscreen=false }: { title: string; children: ReactNode; close: () => void; fullscreen?:boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
-  return <dialog ref={ref} className="modal" aria-label={title} onCancel={event => {event.preventDefault();close();}}
+  return <dialog ref={ref} className={'modal'+(fullscreen?' fullscreen-modal':'')} aria-label={title} onCancel={event => {event.preventDefault();close();}}
     onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <motion.div className="modal-body" initial={{ opacity: 0, y: 12 }} animate={{ opacity:1,y:0 }}><header><h2>{title}</h2>
       <button className="icon-btn" type="button" onClick={close} aria-label="Закрыть"><X size={21}/></button></header>{children}</motion.div>

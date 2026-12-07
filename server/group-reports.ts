@@ -52,6 +52,7 @@ export async function collectGroupReport(pool: Pool, owner: string, input: Group
   return transaction(pool, async db => {
     const company = (await db.query('SELECT group_id,reports_topic FROM company')).rows[0];
     if (company.group_id !== input.chat || (company.reports_topic ?? 0) !== input.topic) return;
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 847))', [String(input.sender)]);
     let actor;
     try {
       actor = await actorFor(db, { id: String(input.sender), name: '' }, owner, true);
@@ -60,7 +61,7 @@ export async function collectGroupReport(pool: Pool, owner: string, input: Group
       return parsed ? error.message : undefined;
     }
     if (actor.role !== 'deputy') return parsed ? 'Отчёт отправляет заместитель с добавленным игровым ником.' : undefined;
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 847))', [actor.id]);
+
     const receipt = await db.query(`INSERT INTO telegram_report_inputs(chat_id,message_id,album_id)
       VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, [input.chat,input.messageId,input.albumId ?? null]);
     if (!receipt.rowCount) return;

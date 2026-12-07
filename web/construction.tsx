@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, Camera, Check, Clock3, FileCheck2, Wallet } from 'lucide-react';
 import { api, kindLabels, rub, type Dashboard, type Kind, type Report } from './api.js';
-import { ActionForm, motion, Notice } from './ui.js';
+import { ActionForm, motion, Notice, Photo } from './ui.js';
 import './construction.css';
 
 const imageTypes = 'image/png,image/jpeg,image/webp';
@@ -59,7 +59,7 @@ export function fileValues(form: FormData) {
   return form;
 }
 
-function ScreenshotPicker({number,file,choose}: {number:1|2;file?:File;choose:(file?:File)=>void}) {
+function ScreenshotPicker({number,file,existing,choose}: {number:1|2;file?:File;existing?:boolean;choose:(file?:File)=>void}) {
   const [preview,setPreview] = useState('');
   useEffect(() => {
     if (!file) {setPreview('');return;}
@@ -71,16 +71,22 @@ function ScreenshotPicker({number,file,choose}: {number:1|2;file?:File;choose:(f
   return <label className="construction-upload construction-picker">
     {preview ? <img src={preview} alt=""/> : <Camera size={24}/>}
     <span>{label}</span>
-    <small>{file?.name ?? 'Нажмите, чтобы выбрать'}</small>
-    <input aria-label={label} type="file" accept={imageTypes} required={!file} onChange={event=>choose(event.target.files?.[0])}/>
+    <small>{file?.name ?? (existing?'Скриншот сохранён · нажмите для замены':'Нажмите, чтобы выбрать')}</small>
+    <input aria-label={label} type="file" accept={imageTypes} required={!file&&!existing} onChange={event=>choose(event.target.files?.[0])}/>
   </label>;
+}
+
+function FilePreview({file,number}:{file:File;number:number}) {
+  const [url,setUrl]=useState('');
+  useEffect(()=>{const url=URL.createObjectURL(file);setUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
+  return <figure className="photo"><img src={url} alt={'Скриншот '+number+' перед отправкой'}/><figcaption>{file.name}</figcaption></figure>;
 }
 
 export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;report?:Report;close:()=>void;refresh:Refresh}) {
   const requestId = useRef(crypto.randomUUID());
   const [step,setStep] = useState(1);
   const [kind,setKind] = useState<Kind>(report?.kind ?? 'medium');
-  const [account,setAccount] = useState(report?.account ?? '');
+  const [account,setAccount] = useState(report?.account ?? data.profile?.account ?? '');
   const [first,setFirst] = useState<File>();
   const [second,setSecond] = useState<File>();
   const [cooldown,setCooldown] = useState(report?.cooldown ?? '');
@@ -102,14 +108,14 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       <label>Игровой банковский счёт<input name="account" required maxLength={64} placeholder="Ваш игровой счёт" defaultValue={account}/></label>
     </ActionForm>}
     {step===3 && <ActionForm valueClass="construction-primary" label="Далее" submit={async ()=>{
-      if (!first || !second) throw new Error('Добавьте оба скриншота.');
-      if ([first,second].some(file=>file.size>8*1024*1024)) throw new Error('Максимальный размер одного скриншота — 8 МБ.');
+      if ((!first || !second)&&!report) throw new Error('Добавьте оба скриншота.');
+      if ([first,second].some(file=>file && file.size>8*1024*1024)) throw new Error('Максимальный размер одного скриншота — 8 МБ.');
       setStep(4);
     }}>
       <p className="construction-hint">Загрузите оба скриншота за один раз.</p>
       <div className="construction-pickers">
-        <ScreenshotPicker number={1} file={first} choose={setFirst}/>
-        <ScreenshotPicker number={2} file={second} choose={setSecond}/>
+        <ScreenshotPicker existing={!!report} number={1} file={first} choose={setFirst}/>
+        <ScreenshotPicker existing={!!report?.has_end} number={2} file={second} choose={setSecond}/>
       </div>
     </ActionForm>}
     {step===4 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
@@ -117,12 +123,12 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(entered)) throw new Error('Укажите время в формате ЧЧ:ММ.');
       setCooldown(entered);setStep(5);
     }}>
-      <div className="construction-info"><Clock3 size={19}/><span>Укажите время по игровому времени.</span></div>
+      <div className="construction-info"><Clock3 size={19}/><span>Часовой пояс компании: {data.company.timezone}.</span></div>
       <label>Окончание КД<input name="cooldown" required maxLength={5} placeholder="ЧЧ:ММ" defaultValue={cooldown}/></label>
     </ActionForm>}
-    {step===5 && first && second && <ActionForm valueClass="construction-primary" label="Отправить в Telegram" submit={async form=>{
+    {step===5 && (report || (first && second)) && <ActionForm valueClass="construction-primary" label="Отправить в Telegram" submit={async form=>{
       form.set('requestId',requestId.current);form.set('kind',kind);form.set('account',account);
-      form.set('cooldown',cooldown);form.set('start',first);form.set('end',second);
+      form.set('cooldown',cooldown);if(first)form.set('start',first);if(second)form.set('end',second);
       if (report) form.set('version',String(report.version));
       await api(report ? '/reports/'+report.id+'/complete' : '/reports/complete','POST',fileValues(form));
       await refresh('Отчёт отправлен в Telegram');close();
@@ -135,9 +141,7 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
         <div><dt>К выплате по принятым отчётам</dt><dd>{rub(Number(data.total.accrued)-Number(data.total.paid))}</dd></div>
         <div><dt>Окончание КД</dt><dd>{cooldown}</dd></div>
       </dl>
-      <div className="construction-evidence">{[first,second].map((file,i)=><div key={i}>
-        <Check size={17}/><span>Скриншот {i+1}<span className="evidence-name">{file.name}</span></span>
-      </div>)}</div>
+      <div className="photos">{[first,second].map((file,i)=>file?<FilePreview key={i} file={file} number={i+1}/>:report?<Photo key={i} id={report.id} stage={i===0?'start':'end'}/>:null)}</div>
     </ActionForm>}
   </ConstructionFrame>;
 }

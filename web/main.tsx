@@ -1,3 +1,4 @@
+import { ProfilePage } from './workbench.js';
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/roboto-condensed';
 import './style.css';
@@ -17,6 +18,7 @@ const links = [
   { id:'reports', label:'Отчёты', icon:ClipboardList, main:true },
   { id:'team', label:'Заместители', icon:Users, main:true, owner:true },
   { id:'payments', label:'Выплаты', icon:Wallet, main:true },
+  { id:'profile', label:'Мой профиль', icon:Users, deputy:true },
   { id:'analytics', label:'Аналитика', icon:BarChart3 },
   { id:'history', label:'История действий', icon:Clock3, owner:true },
   { id:'settings', label:'Настройки', icon:Settings2, owner:true },
@@ -38,6 +40,7 @@ function App() {
   useEffect(()=>{const timer=setTimeout(()=>{setSearchQuery(search);setReportPage(0);},250);return()=>clearTimeout(timer);},[search]);
   const [drawer,setDrawer] = useState(false);
   const [report,setReport] = useState<Report>();
+  const [editingReport,setEditingReport]=useState<Report>();
   const [taking,setTaking] = useState(false);
   const openConstruction = useRef(new URLSearchParams(location.search).get('flow') === 'construction');
   const [toast,setToast] = useState('');
@@ -62,7 +65,7 @@ function App() {
     } catch (error) {
       if (run !== sequence.current) return;
       if (error instanceof ApiError && [401,403].includes(error.status)) {
-        setData(undefined);setReport(undefined);setTaking(false);
+        setData(undefined);setReport(undefined);setEditingReport(undefined);setTaking(false);
       }
       setIssue(error instanceof Error ? error.message : 'Не удалось соединиться с сервером.');
     }
@@ -91,7 +94,7 @@ function App() {
   },[data]);
 
   const owner = data?.actor.role !== 'deputy';
-  const navigation = links.filter(link=> owner || !('owner' in link));
+  const navigation = links.filter(link=> owner ? !('deputy' in link) : !('owner' in link));
   const tab = navigation.find(item=>item.id===page) ?? links[0];
   const title = data?.company.name ?? 'BLACK CONSTRUCTION';
   const review = data?.reviewCount ?? 0;
@@ -111,7 +114,7 @@ function App() {
     <aside className={'sidebar '+(drawer?'open':'')}>
       <div className="sidebar-brand"><Logo/><button className="icon-btn close-drawer" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"><X size={21}/></button></div>
       <nav aria-label="Главное меню"><div className="nav-group"><p>УПРАВЛЕНИЕ</p><Submenu main/></div>
-      {owner && <div className="nav-group"><p>КОМПАНИЯ</p><Submenu main={false}/></div>}</nav>
+      {<div className="nav-group"><p>КАБИНЕТ</p><Submenu main={false}/></div>}</nav>
       <div className="sidebar-bottom">
         <a className="side-telegram" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/><span>Telegram-бот</span><ArrowRight size={14}/></a>
         <div className="identity"><span className="avatar">{data?.actor.name?.slice(0,2).toUpperCase() || <LockKeyhole size={17}/>}</span>
@@ -145,7 +148,8 @@ function App() {
             <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
             <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
           </Panel>}
-          {data && tab.id==='analytics' && <AnalyticsPage data={data} days={period} setDays={setPeriod}/>}
+          {data && tab.id==='analytics' && <AnalyticsPage data={data} days={period} setDays={setPeriod} select={setReport}/>}
+          {data && tab.id==='profile' && <ProfilePage data={data} refresh={refresh}/>}
           {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
           {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify}/>}
           {data && owner && tab.id==='history' && <History timezone={timezone}/>}
@@ -159,7 +163,8 @@ function App() {
     </nav>
     {report && data && (data.actor.role==='deputy' && ['active','revision'].includes(report.status)
       ? <TakeDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh}/>
-      : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh}/>)}
+      : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} edit={()=>{setEditingReport(report);setReport(undefined);}} next={async()=>{const fresh=await api<Dashboard>('/dashboard?filter=submitted');setReport(fresh.reports[0]);if(!fresh.reports.length)notify('Все отчёты проверены');}}/>)}
+    {editingReport && data && <TakeDialog key={editingReport.id} report={editingReport} data={data} close={()=>setEditingReport(undefined)} refresh={refresh}/>}
     {taking && data && <TakeDialog data={data} close={()=>setTaking(false)} refresh={refresh}/>}
     <AnimatePresence>{toast && <motion.div className="toast" role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}}>{toast}</motion.div>}</AnimatePresence>
   </div>;

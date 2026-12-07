@@ -1,3 +1,4 @@
+import { ActivityCalendar, Applications, CopyValue, DebtBoard, EvidenceGallery, Ranking, TransferHistory } from './workbench.js';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, ClipboardList, Clock3, Landmark, Settings2, TrendingUp, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
@@ -62,9 +63,12 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
   </>;
 }
 
-export function ReportDialog({ report, data, close, refresh }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh}) {
+export function ReportDialog({ report, data, close, refresh, next, edit }: {report:Report;data:Dashboard;close:()=>void;refresh:Refresh;next?:()=>Promise<void>;edit?:()=>void}) {
   const owner = data.actor.role === 'owner';
   const [decision,setDecision] = useState('approved');
+  const [note,setNote]=useState('');
+  const [undo,setUndo]=useState(false);
+  const [advance,setAdvance]=useState(false);
   return <Modal title={kindLabels[report.kind]+' стройка'} close={close}>
     <div className="report-meta"><StatusChip report={report}/><span>#{report.id.slice(0,8).toUpperCase()} · {report.nickname}</span></div>
     <ol className="report-timeline" aria-label="Статус отчёта"><li className="done">Создан</li><li className={report.ended_at?'done':''}>Отправлен</li><li className={['approved','rejected','revision'].includes(report.status)?'done':''}>{report.status==='rejected'?'Отклонён':report.status==='revision'?'Доработка':'Проверен'}</li><li className={report.paid_at?'done':''}>Выплачен</li></ol><dl className="details">
@@ -73,29 +77,37 @@ export function ReportDialog({ report, data, close, refresh }: {report:Report;da
       {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
       <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? data.rates[report.kind].premium)}</dd></div>
     </dl>
-    <div className="photos"><Photo id={report.id} stage="start"/>{report.has_end && <Photo id={report.id} stage="end"/>}</div>
+    <EvidenceGallery id={report.id} hasEnd={report.has_end}/>
+    <div className="finance-links"><CopyValue value={report.account} label="Копировать счёт"/>{(report.source_chat||report.telegram_chat)?.startsWith('-100') && (report.source_message||report.telegram_message) && <a className="secondary" href={'https://t.me/c/'+(report.source_chat||report.telegram_chat)!.slice(4)+'/'+(report.source_message||report.telegram_message)} target="_blank" rel="noreferrer">Открыть в группе ↗</a>}</div>
+    {!owner && report.status==='submitted' && <button className="primary" onClick={edit}>Исправить до проверки</button>}
     {report.comment && <p className="report-note">{report.comment}</p>}
     {report.review_note && <Notice>{report.review_note}</Notice>}
     {owner && report.status === 'submitted' && <ActionForm label={decision==='approved'?'Одобрить и начислить премию':'Сохранить решение'} submit={async form => {
       const result = await api<{message:string}>('/reports/'+report.id+'/review','POST',{decision,version:report.version,note:String(form.get('note'))});
-      await refresh(result.message);close();
+      await refresh(result.message);if(advance&&next)await next();else close();
     }}>
       <label>Решение<select value={decision} onChange={event=>setDecision(event.target.value)}><option value="approved">Одобрить</option><option value="revision">На доработку</option><option value="rejected">Отклонить</option></select></label>
-      <label>Комментарий заместителю<textarea name="note" maxLength={500} rows={2}/></label>
+      <div className="reason-buttons">{['Не видно завершения','Неверный счёт','Нечитаемый скрин'].map(reason=><button type="button" className="secondary" key={reason} onClick={()=>{setDecision('revision');setNote(reason);}}>{reason}</button>)}</div>
+      <label>Комментарий заместителю<textarea name="note" value={note} onChange={e=>setNote(e.target.value)} maxLength={500} rows={2}/></label>
+      {next&&<label className="checkbox"><input type="checkbox" checked={advance} onChange={e=>setAdvance(e.target.checked)}/> После решения открыть следующий отчёт</label>}
     </ActionForm>}
+    {owner && report.status==='approved' && !Number(report.paid_amount??0) && !report.paid_at && <>
+      <button className="text-button" onClick={()=>setUndo(!undo)}>Отменить ошибочное одобрение</button>
+      {undo&&<ActionForm label="Отменить начисление и вернуть на проверку" submit={async form=>{await api('/reports/'+report.id+'/undo','POST',{version:report.version,note:String(form.get('note'))});await refresh('Одобрение отменено');close();}}><label>Причина отмены<textarea name="note" required maxLength={500}/></label><p className="muted">Премия и прибыль по этому отчёту будут убраны из учёта.</p></ActionForm>}
+    </>}
   </Modal>;
 }
 
 export function Payments({ data, select, refresh, page, setPage }: {data:Dashboard;select:SelectReport;refresh:Refresh;page:number;setPage:(page:number)=>void}) {
   const [payment,setPayment] = useState<Report|null>(null);
   const owner = data.actor.role==='owner';
-  return <Panel title={owner?'Выплаты заместителям':'Мои выплаты'} subtitle="Начисления появляются после одобрения отчёта">
+  return <><DebtBoard key={data.serverTime} data={data} refresh={refresh}/><Panel title={owner?'Выплаты заместителям':'Мои выплаты'} subtitle="Начисления появляются после одобрения отчёта">
     {!data.payments.length && <Empty icon={Banknote} title="Начислений пока нет"/>}
     <div className="report-list">{data.payments.map(report => <div className="list-row payment" key={report.id}>
       <button className="payment-name" onClick={()=>select(report)}><span className="metric-icon green"><Banknote size={18}/></span>
         <span className="row-label"><strong>{report.nickname} · {kindLabels[report.kind]}</strong>
         <small>{report.paid_at ? 'Выплачено '+dt(report.paid_at,data.company.timezone) : report.authorized_at ? 'Разрешена, ожидает перевода' : 'Начислено'}</small></span></button>
-      <strong className="money">{rub(report.premium!)}</strong>
+      <strong className="money">{rub(report.paid_at?Number(report.premium):Number(report.premium)-Number(report.paid_amount??0))}</strong>
       {owner && !report.paid_at && <button className="secondary" onClick={()=>setPayment(report)}>{report.authorized_at?'Подтвердить':'Разрешить'}</button>}
     </div>)}</div>
     <Pagination page={page} more={data.morePayments} onChange={setPage}/>
@@ -106,7 +118,7 @@ export function Payments({ data, select, refresh, page, setPage }: {data:Dashboa
         await refresh(payment.authorized_at?'Выплата подтверждена':'Выплата разрешена');setPayment(null);
       }}>{payment.authorized_at && <label className="checkbox"><input type="checkbox" required/> Деньги переведены заместителю в игре</label>}</ActionForm>
     </Modal>}
-  </Panel>;
+  </Panel><TransferHistory key={data.serverTime} timezone={data.company.timezone}/></>;
 }
 
 function useResource<T>(path: string) {
@@ -133,13 +145,14 @@ function DeputyRecords({ deputy, timezone, remove }: {deputy:Deputy;timezone:str
 
 export function Team({ timezone, notify }: {timezone:string;notify:(message:string)=>void}) {
   const {value,error,reload} = useResource<Deputy[]>('/owner/team');
+  const [deleting,setDeleting]=useState(false);
   const [editing,setEditing] = useState<string|null>(null);
   const [tab,setTab] = useState<'profile'|'warning'|'leave'>('profile');
   const [remove,setRemove] = useState<{table:string;id:number}|null>(null);
   const deputy = value?.find(item=>item.telegram_id===editing);
   const base = deputy && '/owner/team/'+deputy.telegram_id;
-  function edit(id: string) { setTab('profile');setRemove(null);setEditing(id); }
-  return <Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
+  function edit(id: string) { setDeleting(false);setTab('profile');setRemove(null);setEditing(id); }
+  return <><Applications/><Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
     action={<button className="primary" onClick={()=>edit('new')}>Добавить</button>}>
     {!value && <ResourceState error={error}/>}
     {value?.length===0 && <Empty icon={Users} title="Заместителей пока нет" note="Добавьте сотрудника по его Telegram ID."/>}
@@ -167,9 +180,10 @@ export function Team({ timezone, notify }: {timezone:string;notify:(message:stri
       {remove && base && <ActionForm key={remove.table+remove.id} label={remove.table==='warnings'?'Снять предупреждение':'Отменить отпуск'} submit={async()=>{
         await api(`${base}/${remove.table}/${remove.id}`,'DELETE');await reload();setRemove(null);notify('Запись удалена');
       }}><button type="button" className="secondary" onClick={()=>setRemove(null)}>Назад</button></ActionForm>}
+      {deputy && <><button className="danger-button" onClick={()=>setDeleting(!deleting)}>Удалить сотрудника</button>{deleting&&<ActionForm label="Удалить из команды" submit={async()=>{await api(base!,'DELETE');await reload();setEditing(null);notify('Доступ закрыт. История сохранена.');}}><p>Удалить {deputy.nickname}? Доступ будет закрыт. Отчёты и задолженность сохранятся.</p><label className="checkbox"><input type="checkbox" required/> Подтверждаю удаление из команды</label></ActionForm>}</>}
       {deputy && <DeputyRecords deputy={deputy} timezone={timezone} remove={(table,id)=>{setTab('profile');setRemove({table,id});}}/>}
     </Modal>}
-  </Panel>;
+  </Panel></>;
 }
 
 export function SettingsPage({ refresh }: {refresh:Refresh}) {
@@ -216,7 +230,7 @@ export function History({ timezone }: {timezone:string}) {
 }
 
 
-export function AnalyticsPage({data,days,setDays}: {data:Dashboard;days:number;setDays:(days:number)=>void}) {
+export function AnalyticsPage({data,days,setDays,select}: {data:Dashboard;days:number;setDays:(days:number)=>void;select:(r:Report)=>void}) {
   const personal=data.actor.role==='deputy';
   const revenue=Number(data.period.revenue), premium=Number(data.period.accrued);
   return <>
@@ -225,6 +239,7 @@ export function AnalyticsPage({data,days,setDays}: {data:Dashboard;days:number;s
       <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
     </Panel>
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
+    <ActivityCalendar data={data} select={select}/><Ranking/>
     <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
   </>;
 }

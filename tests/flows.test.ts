@@ -107,6 +107,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'1');
     assert.equal((await expect(call('/dashboard',deputy))).reports[0].ended_at,before);
     assert.equal((await expect(call('/dashboard'))).total.accrued,'450000');
+    for(let i=0;i<20 && await deliverNext(pool,send);i++) {}
     assert.ok(events.some(({method,payload})=>method==='editMessageText' &&
       !(payload instanceof FormData) && String(payload.text).includes('Принят и учтён в прибыли')));
   });
@@ -189,7 +190,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
     await handleUpdate(pool,send,bot,{ update_id:201, message:{
       from:{id:other}, chat:{id:other,type:'private'}, text:'/report',
     }});
-    assert.match(JSON.stringify(events.at(-1)?.payload),/flow=construction/);
+    assert.match(JSON.stringify(events.at(-1)?.payload),/flow:high/);
   });
   await t.test('скриншот исторического отчёта доступен владельцу', async () => {
     const path = '/reports/'+first+'/evidence/start';
@@ -250,6 +251,7 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     update_id:710,callback_query:{id:'approve',from:{id:owner},data:'a:'+native.id+':1',
       message:{chat:{id:group,type:'supergroup'},message_id:318,text:(captured[0].payload as {text:string}).text}},
   });
+  for(let i=0;i<20 && await deliverNext(pool,send);i++) {}
   const withStatus = captured.find(event=>event.method==='editMessageText');
   assert.match(JSON.stringify(withStatus?.payload),/Общая сумма: 250.*Принят и учтён в прибыли/);
   const totals = (await (await call('/dashboard')).json()).total;
@@ -279,7 +281,7 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   for (const [user,command,expected] of [
     [owner,'/start',/view=review.*view=payments.*view=team.*view=settings/],
     [deputy,'/start',/flow=construction.*view=payments.*view=reports/],
-    [deputy,'/отчет',/flow=construction/],
+    [deputy,'/отчет',/flow:high/],
   ] as const) {
     assert.equal((await webhook({update_id:800,message:{from:{id:user},chat:{id:user,type:'private'},text:command}})).status,204);
     assert.match(JSON.stringify(telegramMessages.at(-1)),expected);

@@ -1,3 +1,4 @@
+import { balances, decideApplication, transfer, undoApproval } from './features.js';
 import { createHash } from 'node:crypto';
 import express, { type Request } from 'express';
 import multer from 'multer';
@@ -8,7 +9,7 @@ import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
 import { authenticWebhook, handleUpdate, telegramApi, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
 import type { Config } from './config.js';
-import { actorFor, audit, company, completedReport, cooldownPattern, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
+import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, imageFrom, payout, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
 const text = (length: number) => z.string().trim().min(1).max(length);
 const optionalText = (length: number) => z.string().trim().max(length).default('');
@@ -113,14 +114,19 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       const data = z.object({requestId:id,kind:z.enum(['high','medium']),
         account:text(64).refine(value=>!/^[_—–-]+$/u.test(value)),cooldown:z.string().regex(cooldownPattern)}).parse(req.body);
       const previous = req.params.id === undefined ? undefined : {id:id.parse(req.params.id),version:version.parse(req.body.version)};
-      const [first,second] = await Promise.all([screenshot(req,'start',true),screenshot(req,'end',true)]);
-      const firstHash = createHash('sha256').update(first.bytes).digest('hex');
-      const secondHash = createHash('sha256').update(second.bytes).digest('hex');
-      if (firstHash === secondHash) throw new Problem(409,'Добавьте два разных скриншота.');
-      const report = await change(res.locals.actor,(db,actor)=>completedReport(db,actor,data,async()=>[
-        {...await storage!.upload(actor.id,'start',first),uploadHash:firstHash},
-        {...await storage!.upload(actor.id,'end',second),uploadHash:secondHash},
-      ],undefined,previous));
+      const [first,second] = previous ? await Promise.all([screenshot(req,'start'),screenshot(req,'end')]) : await Promise.all([screenshot(req,'start',true),screenshot(req,'end',true)]);
+      const firstHash = first && createHash('sha256').update(first.bytes).digest('hex');
+      const secondHash = second && createHash('sha256').update(second.bytes).digest('hex');
+      if (firstHash && firstHash === secondHash) throw new Problem(409,'Добавьте два разных скриншота.');
+      const report = await change(res.locals.actor,(db,actor)=>completedReport(db,actor,data,async()=>{
+        const photo=async(stage:'start'|'end',image:typeof first,hash?:string)=>{
+          if(image) return {...await storage!.upload(actor.id,stage,image),uploadHash:hash};
+          const old=previous && (await db.query('SELECT telegram_file_id,sha256 FROM evidence WHERE report_id=$1 AND stage=$2',[previous.id,stage])).rows[0];
+          if(!old?.telegram_file_id) throw new Problem(400,'Добавьте оба скриншота.');
+          return {fileId:old.telegram_file_id,uniqueId:old.telegram_file_id,uploadHash:old.sha256};
+        };
+        return [await photo('start',first,firstHash),await photo('end',second,secondHash)];
+      },undefined,previous));
       res.json({id:report});
     });
   api.post('/reports/:id/submit', (_req, res, next) => { requireRole(res.locals.actor, 'deputy'); next(); },
@@ -144,6 +150,67 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     res.json({ ok: true });
   });
 
+  api.get('/payable',async(req,res)=>{
+    requireRole(res.locals.actor,'owner');const deputy=telegramId.parse(req.query.deputy);
+    res.json((await pool!.query(`SELECT r.*,d.nickname,p.amount AS premium,p.paid_amount,p.authorized_at,p.paid_at
+      FROM payouts p JOIN reports r ON r.id=p.report_id JOIN deputies d ON d.telegram_id=r.deputy_id
+      WHERE p.deputy_id=$1 AND p.paid_at IS NULL ORDER BY p.accrued_at LIMIT 100`,[deputy])).rows);
+  });
+  api.get('/balances',async(_req,res)=>res.json(await balances(pool!,res.locals.actor)));
+  api.patch('/profile',async(req,res)=>{
+    const data=z.object({account:optionalText(64),remindCooldown:z.boolean()}).parse(req.body);
+    await change(res.locals.actor,async(db,actor)=>{
+      requireRole(actor,'deputy');
+      await db.query('UPDATE deputies SET account=$2,remind_cooldown=$3 WHERE telegram_id=$1',[actor.id,data.account,data.remindCooldown]);
+    });res.json({ok:true});
+  });
+  api.get('/ranking',async(req,res)=>{
+    const days=z.coerce.number().int().min(1).max(365).default(7).parse(req.query.days);
+    res.json((await pool!.query(`SELECT d.telegram_id,d.nickname,count(r.id)::int AS count,
+      coalesce(sum(CASE r.kind WHEN 'high' THEN 550000 WHEN 'medium' THEN 250000 END),0) AS profit
+      FROM deputies d LEFT JOIN reports r ON r.deputy_id=d.telegram_id AND r.status='approved'
+      AND r.approved_at>=now()-$1*interval '1 day' WHERE d.removed_at IS NULL
+      GROUP BY d.telegram_id ORDER BY count DESC,profit DESC,d.nickname`,[days])).rows);
+  });
+  api.get('/calendar',async(req,res)=>{
+    const month=z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).parse(req.query.month);
+    const actor:Actor=res.locals.actor;
+    res.json((await pool!.query(`SELECT to_char(coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone,'YYYY-MM-DD') AS day,
+      count(*)::int AS count, count(*) FILTER(WHERE r.status='approved')::int AS approved,
+      coalesce(sum(CASE WHEN r.status='approved' THEN CASE r.kind WHEN 'high' THEN 550000 ELSE 250000 END ELSE 0 END),0)::text AS profit,
+      coalesce(sum(p.amount),0)::text AS premium
+      FROM reports r CROSS JOIN company c LEFT JOIN payouts p ON p.report_id=r.id
+      WHERE ($1::text IS NULL OR r.deputy_id=$1) AND to_char(coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone,'YYYY-MM')=$2
+      GROUP BY day ORDER BY day`,[actor.role==='owner'?null:actor.id,month])).rows);
+  });
+  api.get('/calendar/:day',async(req,res)=>{
+    const date=day.parse(req.params.day),actor:Actor=res.locals.actor;
+    res.json((await pool!.query(`SELECT r.*,d.nickname,p.amount AS premium,p.paid_at,p.authorized_at,p.paid_amount,
+      EXISTS(SELECT 1 FROM evidence WHERE report_id=r.id AND stage='end') AS has_end
+      FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id CROSS JOIN company c LEFT JOIN payouts p ON p.report_id=r.id
+      WHERE ($1::text IS NULL OR r.deputy_id=$1) AND (coalesce(r.submitted_at,r.started_at) AT TIME ZONE c.timezone)::date=$2::date
+      ORDER BY r.started_at`,[actor.role==='owner'?null:actor.id,date])).rows);
+  });
+  api.get('/transfers',async(_req,res)=>{
+    const actor:Actor=res.locals.actor;
+    res.json((await pool!.query('SELECT t.id,t.amount,t.account,t.created_at,d.nickname,t.proof_file_id IS NOT NULL AS has_proof FROM transfers t JOIN deputies d ON d.telegram_id=t.deputy_id WHERE ($1::text IS NULL OR deputy_id=$1) ORDER BY created_at DESC LIMIT 100',[actor.role==='owner'?null:actor.id])).rows);
+  });
+  api.get('/transfers/:id/proof',async(req,res)=>{
+    const actor:Actor=res.locals.actor;
+    const row=(await pool!.query('SELECT proof_file_id FROM transfers WHERE id=$1 AND ($2::text IS NULL OR deputy_id=$2)',[id.parse(req.params.id),actor.role==='owner'?null:actor.id])).rows[0];
+    if(!row?.proof_file_id) throw new Problem(404,'Скриншот перевода не найден.');
+    res.type('image/jpeg').send(await storage!.download(row.proof_file_id));
+  });
+  api.post('/transfers',(_req,res,next)=>{requireRole(res.locals.actor,'owner');next();},uploads.fields([{name:'proof',maxCount:1}]),async(req,res)=>{
+    const data=z.object({requestId:id,deputy:telegramId,ids:z.string().transform(value=>value.split(',')).pipe(z.array(id).min(1).max(100).refine(ids=>new Set(ids).size===ids.length)),amount:money.refine(n=>n>0),confirmed:z.literal('true')}).parse(req.body);
+    const proof=await screenshot(req,'proof');
+    const result=await change(res.locals.actor,(db,actor)=>transfer(db,actor,data,proof?()=>storage!.upload(actor.id,'end',proof).then(p=>p.fileId):undefined));
+    res.json({id:result});
+  });
+  api.post('/reports/:id/undo',async(req,res)=>{
+    const data=z.object({version,note:text(500)}).parse(req.body);
+    await change(res.locals.actor,(db,actor)=>undoApproval(db,actor,id.parse(req.params.id),data.version,data.note));res.json({ok:true});
+  });
   const owner = express.Router();
   api.use('/owner', owner);
   owner.use((_req, res, next) => { requireRole(res.locals.actor, 'owner'); next(); });
@@ -153,7 +220,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       (SELECT coalesce(jsonb_agg(w ORDER BY id DESC),'[]') FROM warnings w WHERE w.deputy_id=d.telegram_id) AS warnings,
       (SELECT coalesce(jsonb_agg(l ORDER BY starts_on DESC),'[]') FROM leaves l WHERE l.deputy_id=d.telegram_id) AS leaves
       FROM deputies d CROSS JOIN company c LEFT JOIN reports r ON r.deputy_id=d.telegram_id AND r.status='approved'
-      GROUP BY d.telegram_id ORDER BY approved DESC,d.nickname`);
+      WHERE d.removed_at IS NULL GROUP BY d.telegram_id ORDER BY approved DESC,d.nickname`);
     res.json(data.rows);
   });
   const deputyFields = { nickname: text(40), weeklyNorm: z.number().int().min(0).max(1000) };
@@ -204,6 +271,20 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     });
     res.json({ ok: true });
   });
+  owner.delete('/team/:id',async(req,res)=>{
+    const deputy=telegramId.parse(req.params.id);
+    await change(res.locals.actor,async(db,actor)=>{
+      const result=await db.query('UPDATE deputies SET removed_at=now(),blocked=true WHERE telegram_id=$1 AND removed_at IS NULL',[deputy]);
+      if(!result.rowCount) throw new Problem(404,'Сотрудник не найден.');
+      await audit(db,actor.id,'Сотрудник удалён из команды',{deputy});
+      await enqueue(db,'removed:'+deputy+':'+Date.now(),'personal',{deputy,text:'Владелец удалил вас из команды. Доступ закрыт, история выплат сохранена.'});
+    });res.json({ok:true});
+  });
+  owner.get('/applications',async(_req,res)=>res.json((await pool!.query('SELECT * FROM applications ORDER BY created_at DESC LIMIT 100')).rows));
+  owner.post('/applications/:id',async(req,res)=>{
+    const {accept}=z.object({accept:z.boolean()}).parse(req.body);
+    await change(res.locals.actor,(db,actor)=>decideApplication(db,actor,id.parse(req.params.id),accept));res.json({ok:true});
+  });
   owner.get('/settings', async (_req, res) => res.json(await company(pool!)));
   owner.put('/settings', async (req, res) => {
     const data = z.object({
@@ -233,7 +314,10 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   });
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error instanceof Problem) { res.status(error.status).json({ error: error.message }); return; }
-    if (error instanceof z.ZodError) { res.status(400).json({ error: 'Проверьте поля: ' + error.issues.map(i => i.path.join('.')).join(', ') }); return; }
+    if (error instanceof z.ZodError) {
+      const hints:Record<string,string>={account:'Укажите свой банковский счёт (до 64 символов).',cooldown:'Окончание КД укажите в формате ЧЧ:ММ.',amount:'Укажите положительную сумму перевода целым числом.',confirmed:'Подтвердите фактический перевод в игре.',nickname:'Укажите игровой ник (до 40 символов).',telegramId:'Telegram ID должен содержать только цифры.',note:'Укажите причину (до 500 символов).',ids:'Выберите от 1 до 100 разных отчётов.'};
+      res.status(400).json({error:[...new Set(error.issues.map(i=>hints[String(i.path[0])]??'Проверьте поле: '+i.path.join('.')))].join(' ')});return;
+    }
     if (error instanceof multer.MulterError) { res.status(400).json({ error: 'Проверьте вложения. Максимум 8 МБ на изображение.' }); return; }
     const pgError = error as { code?: string; constraint?: string; status?: number };
     if (pgError.code === '23505') {
