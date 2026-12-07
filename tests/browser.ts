@@ -31,8 +31,15 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   const {page:ownerPage,errors:ownerErrors} = await open(desktop,app.url,owner);
   await ownerPage.getByRole('button',{name:'Проверить отчёты'}).waitFor();
   await fits(ownerPage);
+  await ownerPage.getByRole('button',{name:'Аналитика Доходы и результаты'}).click();
+  await ownerPage.getByRole('heading',{name:'Результаты компании'}).waitFor();
+  await ownerPage.getByRole('heading',{name:'Экономика строек'}).waitFor();
+  await navigation(ownerPage,true,'Обзор');
+
   const mobileOwner = await browser.newContext({...devices['iPhone 13']});
   const {page:ownerPhone} = await open(mobileOwner,app.url,owner);
+  await ownerPhone.getByRole('button',{name:'Проверить отчёты'}).waitFor();
+  if (process.env.BC_DESIGN_SCREENSHOTS) await ownerPhone.screenshot({path:process.env.BC_DESIGN_SCREENSHOTS+'/overview.png',fullPage:true,animations:'disabled'});
   for (const title of ['Общая прибыль','Оборот компании','Казна компании','К выплате']) {
     await ownerPhone.getByRole('button',{name:title+' — подробнее'}).click();
     const finance = ownerPhone.getByRole('dialog',{name:title,exact:true});
@@ -74,6 +81,12 @@ test('Веб-интерфейс: кабинет владельца, мобиль
 
   await ownerPage.reload();
   await ownerPage.getByRole('button',{name:'Проверить отчёты'}).click();
+  await ownerPage.getByLabel('Поиск по нику или ID').fill('Missing_Name');
+  await ownerPage.getByText('Отчётов пока нет',{exact:true}).waitFor();
+  await ownerPage.getByLabel('Поиск по нику или ID').fill('Ivan_Builder');
+  await ownerPage.getByRole('button',{name:'Высокие',exact:true}).click();
+  await ownerPage.getByText('Отчётов пока нет',{exact:true}).waitFor();
+  await ownerPage.getByRole('button',{name:'Средние',exact:true}).click();
   await ownerPage.getByRole('button',{name:/Средняя · Ivan_Builder/}).click();
   dialog = ownerPage.getByRole('dialog');
   await dialog.getByRole('img',{name:'Начало стройки'}).waitFor();

@@ -1,14 +1,15 @@
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/roboto-condensed';
 import './style.css';
+import './upgrade.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
-import { ArrowRight, Bell, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
+import { ArrowRight, BarChart3, Bell, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
   Send, Settings2, Users, Wallet, X } from 'lucide-react';
 import { ApiError, api, botUrl, initData, labels, telegram, type Dashboard, type Report, type Status } from './api.js';
 import { AnimatePresence, Empty, Logo, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
-import { History, Overview, Payments, ReportDialog, SettingsPage, Team } from './pages.js';
+import { AnalyticsPage, History, Overview, Payments, ReportDialog, SettingsPage, Team } from './pages.js';
 import { LaunchScreen, TakeDialog } from './construction.js';
 
 const links = [
@@ -16,6 +17,7 @@ const links = [
   { id:'reports', label:'Отчёты', icon:ClipboardList, main:true },
   { id:'team', label:'Заместители', icon:Users, main:true, owner:true },
   { id:'payments', label:'Выплаты', icon:Wallet, main:true },
+  { id:'analytics', label:'Аналитика', icon:BarChart3 },
   { id:'history', label:'История действий', icon:Clock3, owner:true },
   { id:'settings', label:'Настройки', icon:Settings2, owner:true },
 ] as const;
@@ -30,13 +32,17 @@ function App() {
   const [period,setPeriod] = useState(7);
   const [reportPage,setReportPage] = useState(0);
   const [filter,setFilter] = useState<Status|'all'>(initialView==='review'?'submitted':'all');
+  const [search,setSearch] = useState('');
+  const [searchQuery,setSearchQuery] = useState('');
+  const [kind,setKind] = useState('all');
+  useEffect(()=>{const timer=setTimeout(()=>{setSearchQuery(search);setReportPage(0);},250);return()=>clearTimeout(timer);},[search]);
   const [drawer,setDrawer] = useState(false);
   const [report,setReport] = useState<Report>();
   const [taking,setTaking] = useState(false);
   const openConstruction = useRef(new URLSearchParams(location.search).get('flow') === 'construction');
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter;
+  const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter+'&search='+encodeURIComponent(searchQuery)+'&kind='+kind;
   const sequence = useRef(0);
 
   const notify = useCallback((message:string) => {
@@ -91,7 +97,7 @@ function App() {
   const review = data?.reviewCount ?? 0;
   const timezone = data?.company.timezone ?? 'Europe/Moscow';
   function go(next:Page, initial:Status|'all'='all') {
-    setReportPage(0);setFilter(initial);setPage(next);setDrawer(false);
+    setSearch('');setSearchQuery('');setKind('all');setReportPage(0);setFilter(initial);setPage(next);setDrawer(false);
     window.scrollTo({top:0});
   }
   const Submenu = ({ main }: { main:boolean }) => <>{navigation.filter(item=> ('main' in item && item.main)===main).map(item=><button
@@ -120,25 +126,26 @@ function App() {
       </header>
       <main className="content">
         {tab.id==='overview' ? <section className="hero"><div className="hero-inner">
-          <div className="hero-kicker"><span/> BLACK RUSSIA <b> / </b> СТРОИТЕЛЬНАЯ КОМПАНИЯ</div>
+          <div className="hero-account">{data ? (owner ? 'КАБИНЕТ ВЛАДЕЛЬЦА' : 'КАБИНЕТ ЗАМЕСТИТЕЛЯ') : 'СИСТЕМА УПРАВЛЕНИЯ'}</div><div className="hero-kicker"><span/> BLACK RUSSIA <b> / </b> СТРОИТЕЛЬНАЯ КОМПАНИЯ</div>
           <h1>{title}</h1>
           <p>{data ? 'Строительная компания Kristvave' : 'Управление строительной компанией в Telegram'}</p>
           {data ? <button className="primary hero-action" onClick={()=>owner?go('reports','submitted'):data.active?setReport(data.active):setTaking(true)}>
             {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':data.active?'Продолжить отчёт':'Подать отчёт'} <ArrowRight size={16}/>
           </button> : <a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>}
-        </div></section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
+        </div><div className="hero-emblem" aria-hidden="true"><div className="launch-mark"><i/><i/><i/><i/></div><span>KRISTVAVE</span></div></section> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
         {issue && <Notice>{issue}</Notice>}
-        <motion.div key={tab.id} className="page-body" initial={{opacity:0}} animate={{opacity:1}} transition={{duration:.16}}>
-          {tab.id==='overview' && <><div className="section-lead"><div><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><p>{owner?'Ключевые показатели компании':'Учёт строек и премий'}</p></div><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
+        <motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:[.22,1,.36,1]}}>
+          {tab.id==='overview' && <>{data && <div className="quick-actions"><button onClick={()=>owner?go('reports','submitted'):setTaking(true)}><ClipboardList size={20}/><span>{owner?'На проверке':'Подать отчёт'}<small>{owner?review+' отчётов':'Два скриншота и форма'}</small></span><ChevronRight size={16}/></button><button onClick={()=>go('analytics')}><BarChart3 size={20}/><span>Аналитика<small>Доходы и результаты</small></span><ChevronRight size={16}/></button></div>}<div className="section-lead"><div><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><p>{owner?'Ключевые показатели компании':'Учёт строек и премий'}</p></div><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
             <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} take={()=>setTaking(true)}/></>}
           {tab.id!=='overview' && !data && <Panel title="Кабинет компании"><Empty icon={LockKeyhole} title="Требуется вход через Telegram" note="Откройте Mini App кнопкой в боте."/>
             <a className="primary inline-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram</a></Panel>}
           {data && tab.id==='reports' && <Panel title="Журнал отчётов" subtitle={owner?'Проверка и история строительных работ':'Отчёты и текущие стройки'} action={!owner && !data.active ? <button className="primary" onClick={()=>setTaking(true)}>Подать отчёт</button> : undefined}>
-            <div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setReportPage(0);}}><option value="all">Все статусы</option>
+            <div className="report-tools"><label className="search-field">Поиск по нику или ID<input type="search" value={search} maxLength={64} placeholder="Найти отчёт…" onChange={event=>setSearch(event.target.value)}/></label><div className="segments kind-filter" aria-label="Тип стройки">{[['all','Все стройки'],['high','Высокие'],['medium','Средние']].map(([value,label])=><button key={value} aria-pressed={kind===value} className={kind===value?'current':''} onClick={()=>{setKind(value);setReportPage(0);}}>{label}</button>)}</div></div><div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setReportPage(0);}}><option value="all">Все статусы</option>
               {Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label></div>
             <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
             <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
           </Panel>}
+          {data && tab.id==='analytics' && <AnalyticsPage data={data} days={period} setDays={setPeriod}/>}
           {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
           {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify}/>}
           {data && owner && tab.id==='history' && <History timezone={timezone}/>}

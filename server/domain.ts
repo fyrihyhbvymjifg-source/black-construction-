@@ -227,7 +227,7 @@ export async function company(db: Pool | PoolClient) {
   return (await db.query('SELECT * FROM company')).rows[0];
 }
 
-export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number, page: number, filter: string) {
+export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number, page: number, filter: string, search = '', kind = 'all') {
   const settings = await company(db);
   const scope = actor.role === 'owner' ? null : actor.id;
   const summary = summarySql();
@@ -241,7 +241,9 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
       FROM days LEFT JOIN reports r ON (r.approved_at AT TIME ZONE $2)::date=day AND ($1::text IS NULL OR r.deputy_id=$1)
       LEFT JOIN payouts p ON p.report_id=r.id GROUP BY day ORDER BY day`, [scope, settings.timezone, days]),
     db.query(reportSelect + ` WHERE ($1::text IS NULL OR r.deputy_id=$1)
-      AND ($2='all' OR r.status=$2) ORDER BY r.started_at DESC,r.id LIMIT 21 OFFSET $3`, [scope, filter, page * 20]),
+      AND ($2='all' OR r.status=$2)
+      AND ($4='' OR position(lower($4) in lower(d.nickname))>0 OR position(lower($4) in r.id::text)>0)
+      AND ($5='all' OR r.kind=$5) ORDER BY r.started_at DESC,r.id LIMIT 21 OFFSET $3`, [scope, filter, page * 20, search, kind]),
     db.query(reportSelect + " WHERE r.deputy_id=$1 AND r.status='active'", [scope]),
     db.query("SELECT count(*)::int AS count FROM reports WHERE status='submitted' AND ($1::text IS NULL OR deputy_id=$1)", [scope]),
     db.query(`SELECT d.*, (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id

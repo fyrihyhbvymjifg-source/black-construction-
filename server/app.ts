@@ -86,8 +86,10 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       days: z.coerce.number().pipe(z.union([z.literal(7), z.literal(30), z.literal(90)])).default(7),
       page: z.coerce.number().int().min(0).max(100_000).default(0),
       filter: z.enum(['all','active','submitted','revision','rejected','approved']).default('all'),
+      search: z.string().trim().max(64).default(''),
+      kind: z.enum(['all','high','medium']).default('all'),
     }).parse(req.query);
-    res.json(await snapshot(pool!, res.locals.actor, query.days, query.page, query.filter));
+    res.json(await snapshot(pool!, res.locals.actor, query.days, query.page, query.filter, query.search, query.kind));
   });
   api.get('/reports/:id/evidence/:stage', async (req, res) => {
     const report = id.parse(req.params.id);

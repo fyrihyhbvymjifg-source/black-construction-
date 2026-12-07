@@ -67,7 +67,7 @@ export function ReportDialog({ report, data, close, refresh }: {report:Report;da
   const [decision,setDecision] = useState('approved');
   return <Modal title={kindLabels[report.kind]+' стройка'} close={close}>
     <div className="report-meta"><StatusChip report={report}/><span>#{report.id.slice(0,8).toUpperCase()} · {report.nickname}</span></div>
-    <dl className="details">
+    <ol className="report-timeline" aria-label="Статус отчёта"><li className="done">Создан</li><li className={report.ended_at?'done':''}>Отправлен</li><li className={['approved','rejected','revision'].includes(report.status)?'done':''}>{report.status==='rejected'?'Отклонён':report.status==='revision'?'Доработка':'Проверен'}</li><li className={report.paid_at?'done':''}>Выплачен</li></ol><dl className="details">
       {report.ended_at && <div><dt>Дата отчёта</dt><dd>{dt(report.ended_at,data.company.timezone)}</dd></div>}
       <div><dt>Игровой счёт</dt><dd>{report.account}</dd></div>
       {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
@@ -213,4 +213,18 @@ export function History({ timezone }: {timezone:string}) {
     </details>)}</div>
     <Pagination page={page} more={value?.more??false} onChange={setPage}/>
   </Panel>;
+}
+
+
+export function AnalyticsPage({data,days,setDays}: {data:Dashboard;days:number;setDays:(days:number)=>void}) {
+  const personal=data.actor.role==='deputy';
+  const revenue=Number(data.period.revenue), premium=Number(data.period.accrued);
+  return <>
+    <Panel title={personal?'Моя статистика':'Результаты компании'} subtitle={`За последние ${days} дней · по одобренным отчётам`} action={<div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} aria-pressed={n===days} onClick={()=>setDays(n)}>{n} дн.</button>)}</div>}>
+      <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
+      <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
+    </Panel>
+    <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
+    <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
+  </>;
 }
