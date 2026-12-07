@@ -54,12 +54,56 @@ test('Команда /чаты создаёт недостающие темы и
 });
 
 test('Новичок получает приветствие и помощь без доступа к финансам',async t=>{
-  const app=await setup();t.after(app.close);const messages:any[]=[];
-  const send:TelegramCall=async(_method,payload)=>{messages.push(payload);return {message_id:123} as never;};
+  const app=await setup();t.after(app.close);const calls:{method:string;payload:Record<string,unknown>}[]=[];
+  const send:TelegramCall=async(method,payload)=>{calls.push({method,payload:payload as Record<string,unknown>});return {message_id:123} as never;};
   const config={OWNER_ID:String(owner),PUBLIC_URL:'https://example.com'};
   await handleUpdate(app.pool,send,config,{update_id:3001,message:{from:{id:deputy},chat:{id:deputy,type:'private'},text:'/start'}});
-  assert.match(JSON.stringify(messages.at(-1)),/Как это работает/);
+  assert.match(JSON.stringify(calls.at(-1)?.payload),/Как это работает/);
   await handleUpdate(app.pool,send,config,{update_id:3002,callback_query:{id:'help',from:{id:deputy},data:'guide:pay',message:{message_id:123,chat:{id:deputy,type:'private'}}}});
-  assert.match(messages.at(-1).text,/450 000/);assert.match(messages.at(-1).text,/Аренду оплачивает владелец/);
+  const help=calls.find(call=>call.method==='editMessageText')?.payload;
+  assert.equal(help?.message_id,123);
+  assert.match(String(help?.text),/450 000/);assert.match(String(help?.text),/Аренду оплачивает владелец/);
   assert.equal((await app.call('/dashboard',deputy)).status,403);
+});
+
+test('Кнопки меню обновляют одно сообщение, включая повторный клик и возврат назад',async t=>{
+  const app=await setup();
+  t.after(app.close);
+  await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Help_Builder',weeklyNorm:2});
+  const calls:{method:string;payload:Record<string,unknown>}[]=[];
+  let duplicate=false;
+  const send:TelegramCall=async(method,payload)=>{
+    calls.push({method,payload:payload as Record<string,unknown>});
+    if(method==='editMessageText'&&duplicate) {
+      duplicate=false;
+      throw new TelegramError(400,undefined,'Bad Request: message is not modified');
+    }
+    return {message_id:77} as never;
+  };
+  let updateId=4500;
+  const start=(user:number)=>handleUpdate(app.pool,send,botConfig,{update_id:updateId++,
+    message:{from:{id:user},chat:{id:user,type:'private'},text:'/start'}});
+  const tap=(user:number,data:string)=>handleUpdate(app.pool,send,botConfig,{update_id:updateId++,
+    callback_query:{id:String(updateId),from:{id:user},data,message:{message_id:77,chat:{id:user,type:'private'}}}});
+  const edited=()=>calls.filter(call=>call.method==='editMessageText').at(-1)?.payload;
+
+  await start(deputy);
+  const home=calls.filter(call=>call.method==='sendMessage').at(-1)?.payload;
+  await tap(deputy,'guide:report');
+  assert.match(String(edited()?.text),/Как подать отчёт/);
+  assert.match(JSON.stringify(edited()),/menu:home/);
+  await tap(deputy,'guide:pay');
+  duplicate=true;
+  await tap(deputy,'guide:pay');
+  assert.equal(calls.at(-1)?.method,'answerCallbackQuery');
+  assert.equal(calls.at(-1)?.payload.show_alert,undefined);
+  await tap(deputy,'menu:home');
+  assert.equal(edited()?.text,home?.text);
+  assert.deepEqual(edited()?.reply_markup,home?.reply_markup);
+  await tap(deputy,'contest:menu');
+  assert.match(String(edited()?.text),/Конкурс/);
+  for(const action of ['finance:summary','activity:today']) await tap(owner,action);
+  assert.match(String(edited()?.text),/Активность/);
+  assert.ok(calls.filter(call=>call.method==='editMessageText').every(call=>call.payload.message_id===77));
+  assert.equal(calls.filter(call=>call.method==='sendMessage').length,1);
 });

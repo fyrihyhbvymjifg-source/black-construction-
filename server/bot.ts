@@ -11,6 +11,7 @@ import { contestAnnouncement, contestBoard, handleContest } from './contests.js'
 import { handleOperations, operationSettings, quietAt, scheduleOperations } from './operations.js';
 import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
+import { backToMenu, cabinetButton, candidateMenu, memberMenu, showBotScreen } from './bot-menu.js';
 
 type Payload = Record<string, unknown> | FormData;
 export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
@@ -116,14 +117,6 @@ async function rememberReportPrompts(pool: Pool, chat: string, topic: number, au
     ON CONFLICT DO NOTHING`, [chat,topic,String(author),ids]);
 }
 
-function cabinetButton(publicUrl: string, label: string, view?: string, reportId?: string) {
-  const url = new URL(publicUrl);
-  if (view === 'construction') url.searchParams.set('flow','construction');
-  else if (view) url.searchParams.set('view',view);
-  if (reportId) url.searchParams.set('report',reportId);
-  return { text:label, web_app:{url:url.href} };
-}
-
 async function sendPrivate(send:TelegramCall, chat:string, text:string, button?:{text:string;url?:string;web_app?:{url:string}}) {
   try {
     await send('sendMessage',{chat_id:chat,text,...(button?{reply_markup:{inline_keyboard:[[button]]}}:{})});
@@ -134,9 +127,10 @@ async function sendPrivate(send:TelegramCall, chat:string, text:string, button?:
   }
 }
 
-async function sendOwnerFinance(pool:Pool,send:TelegramCall,owner:string) {
+async function sendOwnerFinance(pool:Pool,send:TelegramCall,owner:string,callback?:Update['callback_query']) {
   const row=(await pool.query(summarySql())).rows[0];
-  await send('sendMessage',{chat_id:owner,text:`💰 Доходы компании · за всё время\n\nОдобрено строек: ${row.total}\nДоход: ${format(row.revenue)}\nАренда: ${format(row.rent)}\nНачислено премий: ${format(row.accrued)}\n\nВаша чистая прибыль: ${format(row.profit)}\nВыплачено замам: ${format(row.paid)}\nОсталось выплатить: ${format(Number(row.accrued)-Number(row.paid))}\n\nУчитываются только одобренные отчёты. Выплата не списывает прибыль повторно.`});
+  await showBotScreen(send,owner,{text:`💰 Доходы компании · за всё время\n\nОдобрено строек: ${row.total}\nДоход: ${format(row.revenue)}\nАренда: ${format(row.rent)}\nНачислено премий: ${format(row.accrued)}\n\nВаша чистая прибыль: ${format(row.profit)}\nВыплачено замам: ${format(row.paid)}\nОсталось выплатить: ${format(Number(row.accrued)-Number(row.paid))}\n\nУчитываются только одобренные отчёты. Выплата не списывает прибыль повторно.`,
+    ...(callback?{reply_markup:{inline_keyboard:[[backToMenu]]}}:{})},callback);
 }
 
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
@@ -148,13 +142,30 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     return;
   }
   if (await handleOperations(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
+  const menuCallback=update.callback_query;
+  if(menuCallback?.data==='menu:home') {
+    const chat=menuCallback.message?.chat;
+    if(chat?.type!=='private') {
+      await send('answerCallbackQuery',{callback_query_id:menuCallback.id,text:'Откройте личный чат с ботом.',show_alert:true});
+      return;
+    }
+    let menu=candidateMenu();
+    try {
+      const actor=await actorFor(pool,{id:String(menuCallback.from.id),name:''},config.OWNER_ID);
+      menu=memberMenu(config.PUBLIC_URL,actor.role);
+    } catch(error) {
+      if(!(error instanceof Problem)) throw error;
+    }
+    await showBotScreen(send,chat.id,menu,menuCallback);
+    return;
+  }
   if (await handleContest(pool,send,config,update)) return;
   if(update.callback_query?.data==='finance:summary') {
     const cb=update.callback_query;
     if(String(cb.from.id)!==config.OWNER_ID || cb.message?.chat.type!=='private') {
       await send('answerCallbackQuery',{callback_query_id:cb.id,text:'Доступно владельцу в личном чате.',show_alert:true});return;
     }
-    await send('answerCallbackQuery',{callback_query_id:cb.id});await sendOwnerFinance(pool,send,config.OWNER_ID);return;
+    await sendOwnerFinance(pool,send,config.OWNER_ID,cb);return;
   }
   if (await chatFlow(pool,send,config.OWNER_ID,update)) return;
   const button = update.callback_query;
@@ -273,24 +284,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       });
       return;
     }
-    const owner = role === 'owner';
-    await send('sendMessage',{
-      ...destination, text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
-        (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии.\n\n/чаты — проверить и дополнить темы группы.'
-          : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
-      reply_markup:{inline_keyboard:[
-        [button('📊 Открыть кабинет')],
-        [{text:'🏆 Конкурс команды',callback_data:'contest:menu'}],
-        ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
-        ...(owner ? [[{text:'📊 Кто запускал бота',callback_data:'activity:today'},button('Управление','operations')]] : []),
-        [{text:'❓ Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
-        ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:new'},button('💳 Мой счёт','profile')]]),
-        owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
-          : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
-        owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
-          : [button('📋 Мои отчёты','reports')],
-      ]},
-    });
+    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role));
   }
 }
 

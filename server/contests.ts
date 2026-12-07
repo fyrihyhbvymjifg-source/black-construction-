@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { Problem } from './auth.js';
 import type { TelegramCall, Update } from './bot.js';
+import { backToMenu, showBotScreen } from './bot-menu.js';
 import type { Config } from './config.js';
 import { actorFor, audit, company, enqueue, transaction } from './domain.js';
 
@@ -151,15 +152,15 @@ export async function handleContest(pool:Pool, send:TelegramCall, config:Pick<Co
     if (start) await changeContest(pool,actor.id,start[2],start[1]);
     if (finish) await changeContest(pool,actor.id,finish[1]);
     if (publish) await finalizeContest(pool,actor.id,publish[1]);
-    if (callback) await send('answerCallbackQuery',{callback_query_id:callback.id});
     const {contest,standings,pending} = await contestBoard(pool,actor.id);
     const settings = await company(pool);
     const timezone = settings.timezone;
     const draft = settings.contest_settings as ContestSettings|null ?? defaultContestSettings;
     if(action==='contest:preview') {
       const startAt=new Date();
-      await send('sendMessage',{chat_id:chat.id,text:'Предпросмотр\n\n'+formatAnnouncement(draft,startAt,new Date(startAt.getTime()+draft.days*86400000),timezone),
-        reply_markup:{inline_keyboard:[[{text:'Подтвердить запуск',callback_data:'contest:start:custom:'+randomUUID()}]]}});
+      await showBotScreen(send,chat.id,{text:'Предпросмотр\n\n'+formatAnnouncement(draft,startAt,new Date(startAt.getTime()+draft.days*86400000),timezone),
+        reply_markup:{inline_keyboard:[[{text:'Подтвердить запуск',callback_data:'contest:start:custom:'+randomUUID()}],
+          [{text:'⬅ К конкурсу',callback_data:'contest:menu'}],[backToMenu]]}},callback);
       return true;
     }
     const date = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:timezone});
@@ -167,7 +168,8 @@ export async function handleContest(pool:Pool, send:TelegramCall, config:Pick<Co
     const podium = standings.slice(0,5).map(row=>`${row.place}. ${row.nickname} — ${row.points} б.${row.prize?' · '+money(row.prize):''}`).join('\n');
     const url = new URL(config.PUBLIC_URL);
     url.searchParams.set('view','contest');
-    const keyboard:{text:string;web_app?:{url:string};callback_data?:string}[][] = [[{text:'🏆 Таблица конкурса',web_app:{url:url.href}}]];
+    const keyboard:NonNullable<Parameters<typeof showBotScreen>[2]['reply_markup']>['inline_keyboard'] =
+      [[{text:'🏆 Таблица конкурса',web_app:{url:url.href}}]];
     if (actor.role==='owner') {
       if (contest?.active) {
         keyboard.push(action==='contest:confirm'
@@ -181,12 +183,13 @@ export async function handleContest(pool:Pool, send:TelegramCall, config:Pick<Co
         keyboard.push([3,7,14].map(days=>({text:`На ${days} ${days===3?'дня':'дней'}`,callback_data:`contest:start:${days}:${request}`})));
       }
     }
+    keyboard.push([backToMenu]);
     const status = contest ? (contest.active ? 'Приём отчётов открыт' : 'Приём отчётов завершён') : 'Конкурс ещё не запускали';
-    await send('sendMessage',{chat_id:chat.id,
+    await showBotScreen(send,chat.id,{
       text:['🏆 '+(contest?.settings.title ?? 'Конкурс команды'),status,range,rules,
         prizeLines(contest?.settings ?? settings.contest_settings ?? defaultContestSettings),podium,pending ? `На проверке и доработке: ${pending}` : '',
         action==='contest:confirm' && contest?.active ? 'Завершить приём прямо сейчас?' : ''].filter(Boolean).join('\n\n'),
-      reply_markup:{inline_keyboard:keyboard}});
+      reply_markup:{inline_keyboard:keyboard}},callback);
   } catch (error) {
     if (!(error instanceof Problem)) throw error;
     if (callback) await send('answerCallbackQuery',{callback_query_id:callback.id,text:error.message,show_alert:true});

@@ -6,6 +6,7 @@ import { effectiveRates } from './rates.js';
 import { operationSettings } from './operations.js';
 import { decideApplication } from './features.js';
 import type { TelegramCall, Update } from './bot.js';
+import { backToMenu, candidateMenu, showBotScreen } from './bot-menu.js';
 
 type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string;questions?:string[];answers?:string[];standardQuestions?:boolean};
 const keyboard=(buttons:{text:string;callback_data:string}[][])=>({inline_keyboard:buttons});
@@ -21,7 +22,6 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
   const applicant=action==='apply' || action.startsWith('application:');
   const reportStart=['/отчет','/report'].includes(cmd) || (cmd==='/start' && text.endsWith(' report')) || action==='report:new';
   if(['/help','/помощь'].includes(cmd) || action.startsWith('guide:')) {
-    if(cb)await send('answerCallbackQuery',{callback_query_id:cb.id});
     const rates=await effectiveRates(pool);
     const guides:Record<string,string>={
       how:'Как начать\n\n1. Подайте заявку: игровой ник, опыт и доступное время.\n2. Дождитесь решения владельца — уведомление придёт сюда.\n3. После принятия откройте /start: появятся кабинет и подача отчёта.\n\nСамостоятельно выбрать роль нельзя.',
@@ -34,11 +34,12 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
       const row=(await pool.query('SELECT status FROM applications WHERE telegram_id=$1 ORDER BY created_at DESC LIMIT 1',[String(user)])).rows[0];
       answer=row?({pending:'Ваша заявка у владельца. Решение придёт в этот чат.',accepted:'Заявка принята. Нажмите /start для входа в кабинет.',rejected:'Владелец отклонил заявку. Можно уточнить условия и подать новую.'} as Record<string,string>)[row.status]:'Вы ещё не подавали заявку.';
     }
-    await send('sendMessage',{chat_id:user,text:answer,reply_markup:keyboard([
+    await showBotScreen(send,user,{text:answer,reply_markup:keyboard([
       [{text:'Как вступить',callback_data:'guide:how'},{text:'Как подать отчёт',callback_data:'guide:report'}],
       [{text:'Премии и выплаты',callback_data:'guide:pay'},{text:'Статус заявки',callback_data:'guide:status'}],
       [{text:'Подать заявку',callback_data:'apply'}],
-    ])});return true;
+      [backToMenu],
+    ])},cb);return true;
   }
   const session=(await pool.query("SELECT * FROM chat_sessions WHERE telegram_id=$1 AND updated_at>now()-interval '24 hours'",[String(user)])).rows[0];
   let actor: Awaited<ReturnType<typeof actorFor>> | undefined;
@@ -69,7 +70,7 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
       if(unknownStart || action==='apply') {
         const pending=(await db.query("SELECT 1 FROM applications WHERE telegram_id=$1 AND status='pending'",[String(user)])).rowCount;
         if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда. Пока можешь прочитать /help — как подавать отчёты и получать выплаты.');return;}
-        if(unknownStart) {await say('🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',[[{text:'Подать заявку на заместителя',callback_data:'apply'}],[{text:'Как это работает',callback_data:'guide:how'},{text:'Премии и выплаты',callback_data:'guide:pay'}],[{text:'Как подать отчёт',callback_data:'guide:report'}]]);return;}
+        if(unknownStart) {await showBotScreen(send,user,candidateMenu());return;}
         if(actor) {await say('У тебя уже есть доступ. Нажми /start.');return;}
         const {questions,standardApplicationQuestions}=operationSettings.parse((await company(db)).operations);
         await save('application','nickname',{questions,answers:[],standardQuestions:standardApplicationQuestions});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;

@@ -22,7 +22,8 @@ test('Бот запускает конкурс, отчёты дают баллы
   const command=(user:number,text:string)=>handleUpdate(pool,send,botConfig,{update_id:update++,message:{from:{id:user},chat:{id:user,type:'private'},text}});
   const press=(user:number,data:string)=>handleUpdate(pool,send,botConfig,{update_id:update++,callback_query:{id:String(update),from:{id:user},data,
     message:{chat:{id:user,type:'private'},message_id:update}}});
-  const button=(label:string)=>events.at(-1)?.payload.reply_markup?.inline_keyboard.flat().find(item=>item.text===label)?.callback_data;
+  const button=(label:string)=>events.filter(event=>event.method==='sendMessage'||event.method==='editMessageText').at(-1)
+    ?.payload.reply_markup?.inline_keyboard.flat().find(item=>item.text===label)?.callback_data;
   const request=async(path:string,user=owner,method='GET',body?:object,status=200)=>{
     const response=await call(path,user,method,body);
     const json=await response.json();

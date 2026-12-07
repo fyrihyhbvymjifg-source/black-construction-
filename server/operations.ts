@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { Problem } from './auth.js';
 import type { TelegramCall, Update } from './bot.js';
+import { backToMenu, showBotScreen } from './bot-menu.js';
 import { actorFor, company, deputyDebt, summarySql, transaction } from './domain.js';
 
 export const operationSettings = z.object({
@@ -55,24 +56,24 @@ export async function activityReport(db:Pool, day?:string, offset=0, limit=51) {
   return rows;
 }
 
-async function sendActivity(pool:Pool,send:TelegramCall,chat:string,publicUrl:string,day?:string) {
+async function sendActivity(pool:Pool,send:TelegramCall,chat:string,publicUrl:string,day?:string,callback?:Update['callback_query']) {
   const rows=await activityReport(pool,day);
   const url=new URL(publicUrl);
   url.searchParams.set('view','operations');
-  await send('sendMessage',{chat_id:chat,text:['📊 Активность · '+(rows[0]?.day??day??'сегодня'),
+  await showBotScreen(send,chat,{text:['📊 Активность · '+(rows[0]?.day??day??'сегодня'),
     'Запуски команды /start и входы в Mini App',
     ...rows.slice(0,20).map(row=>`${row.name} (${row.telegram_id}) · бот ${row.starts}, кабинет ${row.app}`),
     ...(rows.length>20?['Остальные пользователи — в кабинете.']:[]),
     ...(!rows.length?['Запусков пока нет.']:[]),
-  ].join('\n'),reply_markup:{inline_keyboard:[[{text:'Открыть активность в кабинете',web_app:{url:url.href}}]]}});
+  ].join('\n'),reply_markup:{inline_keyboard:[[{text:'Открыть активность в кабинете',web_app:{url:url.href}}],[backToMenu]]}},callback);
 }
 
 export async function handleOperations(pool:Pool, send:TelegramCall, owner:string, publicUrl:string, update:Update) {
   const callback=update.callback_query;
   if(callback?.data==='activity:today') {
     const allowed=String(callback.from.id)===owner && callback.message?.chat.type==='private';
-    await send('answerCallbackQuery',{callback_query_id:callback.id,...(allowed?{}:{text:'Доступно владельцу в личном чате.',show_alert:true})});
-    if(allowed) await sendActivity(pool,send,owner,publicUrl);
+    if(allowed) await sendActivity(pool,send,owner,publicUrl,undefined,callback);
+    else await send('answerCallbackQuery',{callback_query_id:callback.id,text:'Доступно владельцу в личном чате.',show_alert:true});
     return true;
   }
   const message=update.message;
