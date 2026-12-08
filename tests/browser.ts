@@ -479,9 +479,10 @@ test('Мобильный черновик сохраняет счёт и фот�
   await next.click();
   await dialog.getByRole('textbox',{name:'Игровой банковский счёт'}).fill('BANK-OFFLINE');
   await next.click();
+  const sharp=(await import('sharp')).default;
   for(const [number,colour] of [[1,'#3053b9'],[2,'#d46632']] as const) {
     await dialog.getByLabel('Скриншот '+number,{exact:true}).setInputFiles({
-      name:'offline-'+number+'.png',mimeType:'image/png',buffer:await image(colour),
+      name:'offline-'+number+'.jpg',mimeType:'image/jpeg',buffer:await sharp(await image(colour)).jpeg().toBuffer(),
     });
   }
   await next.click();

@@ -65,7 +65,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     if (!Number.isSafeInteger(req.body?.update_id)) throw new Problem(400,'Некорректное обновление Telegram.');
     try {
       await handleUpdate(pool,telegramTransport ?? telegramApi(config.BOT_TOKEN),
-        { OWNER_ID:config.OWNER_ID,PUBLIC_URL:config.PUBLIC_URL },req.body);
+        { OWNER_ID:config.OWNER_ID,PUBLIC_URL:config.PUBLIC_URL },req.body,storage?.download.bind(storage));
     } catch (error) {
       if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;
     }

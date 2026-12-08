@@ -6,7 +6,7 @@ import { finishDraft, readDraft, saveDraft, type ReportDraft } from './report-dr
 import { useLoad } from './resources.js';
 import './construction.css';
 
-const imageTypes = 'image/png,image/jpeg,image/webp';
+const imageTypes = 'image/png,image/jpeg,image/webp,.jpg,.jpeg';
 const steps = ['Тип стройки', 'Игровой счёт', 'Два скриншота', 'Окончание КД', 'Проверка отчёта'];
 type Refresh = (message?: string) => Promise<void>;
 

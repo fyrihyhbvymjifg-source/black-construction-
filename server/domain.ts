@@ -75,8 +75,9 @@ async function evidence(db: PoolClient, id: string, stage: 'start' | 'end', imag
     telegram_file_id=excluded.telegram_file_id,visual_hash=excluded.visual_hash`, [id, stage, image.mime, hash, fileId,await perceptualHash(image.bytes)]);
 }
 
-export type TelegramPhoto = { fileId: string; uniqueId: string };
-export type SubmittedPhoto = TelegramPhoto & { uploadHash?: string; visualHash?:string };
+export type TelegramPhoto = { fileId:string; uniqueId:string; document?:true; fileSize?:number };
+export type SubmittedPhoto = {uniqueId:string;uploadHash?:string;visualHash?:string} &
+  ({fileId:string;bytes?:never} | {fileId?:never;bytes:Buffer});
 export const cooldownPattern = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 export async function completedReport(db: PoolClient, actor: Actor, data: {
@@ -132,10 +133,11 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
       [key,id,stage]);
       if (!result.rowCount) throw new Problem(409, 'Этот скриншот уже использован.');
     }
-    await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id,visual_hash)
-      VALUES($1,$2,'image/jpeg',$3,$4,$5)
+    await db.query(`INSERT INTO evidence(report_id,stage,mime,sha256,telegram_file_id,visual_hash,bytes)
+      VALUES($1,$2,'image/jpeg',$3,$4,$5,$6)
       ON CONFLICT(report_id,stage) DO UPDATE SET mime=excluded.mime, sha256=excluded.sha256,
-        bytes=NULL, telegram_file_id=excluded.telegram_file_id,visual_hash=excluded.visual_hash`, [id,stage,hash,photo.fileId,photo.visualHash]);
+        bytes=excluded.bytes,telegram_file_id=excluded.telegram_file_id,visual_hash=excluded.visual_hash`,
+      [id,stage,hash,photo.fileId,photo.visualHash,photo.bytes]);
   }
   await saveReportRevision(db,id);
   await db.query('UPDATE deputies SET account=$2 WHERE telegram_id=$1',[actor.id,data.account]);
@@ -146,7 +148,7 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
       CASE WHEN $2::time <= (now() AT TIME ZONE c.timezone)::time THEN interval '1 day' ELSE interval '0 days' END) AT TIME ZONE c.timezone
     FROM deputies d CROSS JOIN company c WHERE d.telegram_id=$3 AND d.remind_cooldown
     ON CONFLICT(report_id) DO UPDATE SET due_at=excluded.due_at,delivered_at=NULL`,[id,data.cooldown,actor.id]);
-  await enqueue(db, `report:${id}:${version}`, 'report', { id, version, ...origin });
+  await queueReport(db,actor.id,id,version,data.kind,origin);
   await enqueue(db, `review-alert:${id}:${version}`, 'review_alert', { id, version });
   await audit(db, actor.id, 'Отчёт отправлен', { report: id });
   return id;
@@ -156,6 +158,23 @@ export async function deputyDebt(db: Pool | PoolClient, deputy: string) {
   const result = await db.query(`SELECT coalesce(sum(amount-paid_amount),0)::text AS total
     FROM payouts WHERE deputy_id=$1 AND paid_at IS NULL`, [deputy]);
   return result.rows[0].total as string;
+}
+
+export async function deputyReportTotal(db:Pool|PoolClient,deputy:string,rates:Awaited<ReturnType<typeof effectiveRates>>) {
+  const {rows}=await db.query(`SELECT (
+    coalesce((SELECT sum(amount-paid_amount) FROM payouts WHERE deputy_id=$1 AND paid_at IS NULL),0)
+    + coalesce((SELECT sum(CASE kind WHEN 'high' THEN $2::bigint ELSE $3::bigint END)
+      FROM reports WHERE deputy_id=$1 AND status='submitted'),0)
+  )::text AS total`,[deputy,rates.high.premium,rates.medium.premium]);
+  return rows[0].total as string;
+}
+
+async function queueReport(db:PoolClient,deputy:string,id:string,version:number,kind:Kind,origin?:{
+  sourceChat:string;sourceTopic:number;sourceMessage:number;
+}) {
+  const rates=await effectiveRates(db);
+  const reportTotal=await deputyReportTotal(db,deputy,rates);
+  await enqueue(db,`report:${id}:${version}`,'report',{id,version,...origin,reportTotal,reportPremium:String(rates[kind].premium)});
 }
 
 export async function take(db: PoolClient, actor: Actor, data: { requestId: string; kind: Kind; account: string; balanceBefore: number }, image: Image, store: StoreScreenshot) {
@@ -200,7 +219,7 @@ export async function submit(db: PoolClient, actor: Actor, id: string, data: { v
     [id, data.balanceAfter, data.comment]);
   const version = data.version + 1;
   await saveReportRevision(db,id);
-  await enqueue(db, `report:${id}:${version}`, 'report', { id, version });
+  await queueReport(db,actor.id,id,version,row.kind);
   await enqueue(db, `review-alert:${id}:${version}`, 'review_alert', { id, version });
   await audit(db, actor.id, 'Отчёт отправлен', { report: id });
 }

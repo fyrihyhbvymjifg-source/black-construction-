@@ -1,3 +1,4 @@
+import { reportAttachment, type DownloadScreenshot, type TelegramAttachments } from './telegram-evidence.js';
 import { ensureTopics } from './topics.js';
 import { chatFlow } from './chat.js';
 import type { Pool } from 'pg';
@@ -5,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Problem } from './auth.js';
 import type { Config } from './config.js';
-import { actorFor, audit, company, decisions, deputyDebt, enqueue, rates, reportSelect, review, summarySql, transaction, type Image, type Kind, type TelegramPhoto } from './domain.js';
+import { actorFor, audit, company, decisions, deputyReportTotal, enqueue, rates, reportSelect, review, summarySql, transaction, type Image, type Kind, type TelegramPhoto } from './domain.js';
 import { collectGroupReport, reportForm } from './group-reports.js';
 import { contestAnnouncement, contestBoard, handleContest } from './contests.js';
 import { handleOperations, operationSettings, quietAt, scheduleOperations } from './operations.js';
@@ -18,10 +19,9 @@ export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
 type Chat = { id: number; type: string };
 export type Update = {
   update_id: number;
-  message?: {
+  message?: TelegramAttachments & {
     from?: { id: number; first_name?:string }; chat: Chat; text?: string; caption?: string;
     message_thread_id?: number; message_id?: number; media_group_id?: string;
-    photo?: { file_id: string; file_unique_id: string }[];
   };
   callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: Chat; message_id: number; text?: string } };
   chat_member?: {chat:Chat;new_chat_member:{status:string};invite_link?:{invite_link:string}};
@@ -141,7 +141,7 @@ async function sendOwnerFinance(pool:Pool,send:TelegramCall,owner:string,callbac
     ...(callback?{reply_markup:{inline_keyboard:[[backToMenu]]}}:{})},callback);
 }
 
-export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update) {
+export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update, download?:DownloadScreenshot) {
   const membership=update.chat_member;
   const used=membership?.invite_link?.invite_link;
   if(membership && used && ['member','administrator'].includes(membership.new_chat_member.status)) {
@@ -175,7 +175,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     }
     await sendOwnerFinance(pool,send,config.OWNER_ID,cb);return;
   }
-  if (await chatFlow(pool,send,config.OWNER_ID,update)) return;
+  if (await chatFlow(pool,send,config.OWNER_ID,update,download)) return;
   const button = update.callback_query;
   if (button) {
     const match = /^(a|c|r|v):([\da-f-]{36}):(\d{1,7})$/.exec(button.data ?? '');
@@ -236,12 +236,11 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     return;
   }
   if (group && msg.message_id && !command.startsWith('/')) {
-    const photo = msg.photo?.at(-1);
     const reply = await collectGroupReport(pool,config.OWNER_ID,{
       chat:String(msg.chat.id), topic,
       sender:msg.from.id,messageId:msg.message_id,text:msg.caption ?? msg.text,albumId:msg.media_group_id,
-      photo:photo && {fileId:photo.file_id,uniqueId:photo.file_unique_id},
-    });
+      photo:reportAttachment(msg),
+    },download);
     if (reply) {
       const prompt = await send<{message_id?:number}>('sendMessage',{...destination,text:reply,
         reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
@@ -378,15 +377,17 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           return true;
         }
         const time = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: settings.timezone });
-        const rate = (await effectiveRates(db))[row.kind as Kind];
-        const owed = format(await deputyDebt(db,row.deputy_id));
+        const tariffs=await effectiveRates(db);
+        const rate=tariffs[row.kind as Kind];
+        const total=format(row.status==='submitted'&&data.reportTotal!==undefined?data.reportTotal:await deputyReportTotal(db,row.deputy_id,tariffs));
+        const premium=row.premium??(row.status==='submitted'?data.reportPremium:undefined)??rate.premium;
         const description = [
           `Отчёт #${short(data.id)}`,
           `1. Nick_Name: ${row.nickname}`,
           `2. Банковский счёт: ${row.account}`,
           `3. Стройка: ${rate.label}`,
-          `4. Сумма за стройку: ${format(row.premium??rate.premium)}`,
-          `5. Общая сумма: ${owed}`,
+          `4. Сумма за стройку: ${format(premium)}`,
+          `5. Общая сумма: ${total} (с учётом отчётов на проверке)`,
           row.cooldown ? `6. Окончание КД: ${row.cooldown}` : `6. Завершение: ${time.format(row.ended_at)}`,
           ...(row.comment ? ['Комментарий: ' + row.comment] : []),
           ...(row.premium ? ['Доход: '+format(row.revenue),'Аренда: '+format(row.rent),'Чистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))] : []),
@@ -521,8 +522,9 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           ? '\nБаллы конкурса: '+(row.contest_verified?(row.kind==='high'?'+2':'+1'):'0 · /time не подтверждён') : '';
         if(row.telegram_message && row.telegram_chat) {
             const status=reportStatus(row.status);
-            const rate=(await effectiveRates(db))[row.kind as Kind];
-            const text=`Отчёт #${short(row.id)}\n1. Nick_Name: ${row.nickname}\n2. Банковский счёт: ${row.account}\n3. Стройка: ${rate.label}\n4. Сумма за стройку: ${format(row.premium??rate.premium)}\n5. Общая сумма: ${format(await deputyDebt(db,row.deputy_id))}\n6. Окончание КД: ${row.cooldown??'—'}\n\nСтатус: ${status}\n${row.review_note||''}${row.premium?'\nДоход: '+format(row.revenue)+'\nАренда: '+format(row.rent)+'\nЧистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))+'\nВыплачено по отчёту: '+format(row.paid_amount??0):''}`;
+            const tariffs=await effectiveRates(db);
+            const rate=tariffs[row.kind as Kind];
+            const text=`Отчёт #${short(row.id)}\n1. Nick_Name: ${row.nickname}\n2. Банковский счёт: ${row.account}\n3. Стройка: ${rate.label}\n4. Сумма за стройку: ${format(row.premium??rate.premium)}\n5. Общая сумма: ${format(await deputyReportTotal(db,row.deputy_id,tariffs))} (с учётом отчётов на проверке)\n6. Окончание КД: ${row.cooldown??'—'}\n\nСтатус: ${status}\n${row.review_note||''}${row.premium?'\nДоход: '+format(row.revenue)+'\nАренда: '+format(row.rent)+'\nЧистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))+'\nВыплачено по отчёту: '+format(row.paid_amount??0):''}`;
             try {await send('editMessageText',{chat_id:row.telegram_chat,message_id:row.telegram_message,text,reply_markup:{inline_keyboard:row.status==='submitted'?reviewKeyboard(row.id,row.version,row.contest_entry):[]}});}catch(error){if(!(error instanceof TelegramError)||error.apiCode!==400)throw error;}
         }
         const message = event.kind === 'decision'
@@ -578,6 +580,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
 
 export function startBot(pool: Pool, config: Config) {
   const send = telegramApi(config.BOT_TOKEN);
+  const screenshots=telegramScreenshots(config.BOT_TOKEN);
   let stop = false;
   async function poll() {
     while (!stop) {
@@ -601,7 +604,7 @@ export function startBot(pool: Pool, config: Config) {
               await connection.query('SELECT 1');
               const updates = await send<Update[]>('getUpdates', { offset: cursor, timeout: 25, allowed_updates: ['message','callback_query','chat_member'] });
               for (const update of updates) {
-                try { await handleUpdate(pool, send, config, update); } catch (error) {
+                try { await handleUpdate(pool, send, config, update, screenshots.download); } catch (error) {
                   if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;
                 }
                 cursor = update.update_id + 1;

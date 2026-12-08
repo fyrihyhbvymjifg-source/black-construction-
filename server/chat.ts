@@ -1,3 +1,4 @@
+import { prepareReportPhoto, reportAttachment, type DownloadScreenshot } from './telegram-evidence.js';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { Problem } from './auth.js';
@@ -11,7 +12,7 @@ import { backToMenu, candidateMenu, showBotScreen } from './bot-menu.js';
 type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string;questions?:string[];answers?:string[];standardQuestions?:boolean};
 const keyboard=(buttons:{text:string;callback_data:string}[][])=>({inline_keyboard:buttons});
 const premium=(amount:number)=>amount.toLocaleString('ru-RU').replaceAll('\u00a0',' ')+' ₽';
-export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:Update):Promise<boolean> {
+export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:Update,download?:DownloadScreenshot):Promise<boolean> {
   const cb=update.callback_query, msg=update.message;
   const user=cb?.from.id ?? msg?.from?.id;
   const chat=cb?.message?.chat ?? msg?.chat;
@@ -143,17 +144,19 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,update:U
         d.account=value;await save('report','cooldown',d);await say('Когда заканчивается КД? Напиши время ЧЧ:ММ по часовому поясу компании.');
       } else if(current.step==='cooldown') {
         const value=text.replace(/^(\d):/,'0$1:');if(!cooldownPattern.test(value)) throw new Problem(400,'Время нужно в формате ЧЧ:ММ, например 09:30.');
-        d.cooldown=value;await save('report','photos',d);await say('Пришли два разных скриншота: взятие стройки в офисе и завершение. На обоих должно быть видно /time. Можно одним альбомом.');
+        d.cooldown=value;await save('report','photos',d);await say('Пришли два разных скриншота: взятие стройки в офисе и завершение. На обоих должно быть видно /time. Можно одним альбомом или JPG-файлами до 8 МБ.');
       } else if(current.step==='photos') {
-        const photo=msg?.photo?.at(-1);if(!photo) throw new Problem(400,'Пришли скриншот как фото.');
-        d.photos??=[];if(d.photos.some(p=>p.uniqueId===photo.file_unique_id)) throw new Problem(400,'Это тот же скриншот. Пришли другой.');
-        d.photos.push({fileId:photo.file_id,uniqueId:photo.file_unique_id});
+        const photo=reportAttachment(msg);
+        if(!photo) throw new Problem(400,'Пришли скриншот как фото или JPG-файл.');
+        if((photo.fileSize??0)>8*1024*1024) throw new Problem(400,'JPG-файл должен быть не больше 8 МБ.');
+        d.photos??=[];if(d.photos.some(p=>p.uniqueId===photo.uniqueId)) throw new Problem(400,'Это тот же скриншот. Пришли другой.');
+        d.photos.push(photo);
         if(d.photos.length<2) {await save('report','photos',d);await say('Первый скриншот получен. Теперь второй.');return;}
         await save('report','confirm',d);
         const rate=(await effectiveRates(db))[d.kind!];
         await say(`Проверь отчёт\nНик: ${member.name}\nСчёт: ${d.account}\nСтройка: ${rate.label}\nПремия после одобрения: ${premium(rate.premium)}\nОкончание КД: ${d.cooldown}\nСкриншотов: 2`,[[{text:'Отправить отчёт',callback_data:'flow:confirm'}],[{text:'Заполнить заново',callback_data:'report:new'},{text:'Отмена',callback_data:'flow:cancel'}]]);
       } else if(current.step==='confirm' && action==='flow:confirm') {
-        const id=await completedReport(db,member,{requestId:d.requestId!,kind:d.kind!,account:d.account!,cooldown:d.cooldown!},async()=>[d.photos![0],d.photos![1]]);
+        const id=await completedReport(db,member,{requestId:d.requestId!,kind:d.kind!,account:d.account!,cooldown:d.cooldown!},async()=>Promise.all([prepareReportPhoto(d.photos![0],download),prepareReportPhoto(d.photos![1],download)]));
         await end();await say(`✅ Отчёт #${id.slice(0,8).toUpperCase()} отправлен на проверку. Премия будет начислена после одобрения.\n/start — кабинет`);
       } else await say('Используй кнопки предпросмотра, чтобы отправить отчёт.');
     });

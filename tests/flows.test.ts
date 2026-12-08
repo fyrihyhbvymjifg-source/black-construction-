@@ -332,3 +332,77 @@ test('Старый текстовый отчёт из пяти строк поп
   const kinds=await pool.query('SELECT kind FROM reports ORDER BY started_at');
   assert.deepEqual(kinds.rows.map(report=>report.kind),['medium','high']);
 });
+
+test('Два отчёта сразу увеличивают общую сумму, а JPG из Telegram сохраняется как скриншот',async t=>{
+  const {call,pool,close}=await setup();
+  t.after(close);
+  assert.equal((await call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Jpg_Builder',weeklyNorm:5})).status,200);
+  const group=-1001234000;
+  await pool.query('UPDATE company SET group_id=$1,reports_topic=3,payments_topic=4',[String(group)]);
+  const sharp=(await import('sharp')).default;
+  const jpeg=(colour:string)=>sharp({create:{width:24,height:24,channels:3,background:colour}}).jpeg().toBuffer();
+  const files=new Map([
+    ['group-1',await jpeg('#992341')],['group-2',await jpeg('#0a71c1')],
+    ['private-1',await jpeg('#c8a342')],['private-2',await jpeg('#26813b')],
+  ]);
+  const download=async(id:string)=>files.get(id)!;
+  const events:{method:string;payload:FormData|Record<string,unknown>}[]=[];
+  const send:TelegramCall=async(method,payload)=>{
+    events.push({method,payload});
+    if(method==='sendMessage') return {message_id:6000+events.length} as never;
+    return undefined as never;
+  };
+  let updateId=1100;
+  const document=(name:string)=>({file_id:name,file_unique_id:name,file_name:name+'.JPG',mime_type:'application/octet-stream'});
+  const groupMessage=(message:object)=>handleUpdate(pool,send,botConfig,{
+    update_id:++updateId,message:{from:{id:deputy},chat:{id:group,type:'supergroup'},message_thread_id:3,message_id:updateId,...message},
+  },download);
+  await groupMessage({caption:'Банковский счёт: BANK-77\nСтройка: Средняя\nКД: 14:55',document:document('group-1'),media_group_id:'jpg'});
+  await groupMessage({document:document('group-2'),media_group_id:'jpg'});
+
+  const chat={id:deputy,type:'private'};
+  const direct=(message:object)=>handleUpdate(pool,send,botConfig,{
+    update_id:++updateId,message:{from:{id:deputy},chat,...message},
+  },download);
+  const click=(data:string)=>handleUpdate(pool,send,botConfig,{
+    update_id:++updateId,callback_query:{id:String(updateId),from:{id:deputy},data,message:{chat,message_id:updateId}},
+  },download);
+  await direct({text:'/отчёт'});
+  await click('flow:medium');
+  await click('flow:account');
+  await direct({text:'15:45'});
+  await direct({document:document('private-1')});
+  await direct({document:document('private-2')});
+  await click('flow:confirm');
+
+  const rows=(await pool.query('SELECT id FROM reports WHERE status=\'submitted\' ORDER BY started_at')).rows;
+  assert.equal(rows.length,2);
+  assert.equal((await pool.query('SELECT count(*) FROM payouts')).rows[0].count,'0');
+  for(const row of rows) {
+    for(const stage of ['start','end']) {
+      const screenshot=await call('/reports/'+row.id+'/evidence/'+stage,deputy);
+      assert.equal(screenshot.status,200);
+      assert.equal(screenshot.headers.get('content-type'),'image/jpeg');
+      const metadata=await sharp(Buffer.from(await screenshot.arrayBuffer())).metadata();
+      assert.equal(metadata.format,'jpeg');
+    }
+  }
+
+  for(let i=0;i<20&&await deliverNext(pool,send,botConfig);i++) {}
+  const reportMessages=events.flatMap(event=>event.method==='sendMessage'&&!(event.payload instanceof FormData)
+    && String(event.payload.text).startsWith('Отчёт #')?[String(event.payload.text)]:[]);
+  assert.equal(reportMessages.length,2);
+  assert.match(reportMessages[0],/Общая сумма: 250\s000 ₽/);
+  assert.match(reportMessages[1],/Общая сумма: 500\s000 ₽/);
+  const album=events.find(event=>event.method==='sendMediaGroup')?.payload as FormData;
+  assert.ok(album instanceof FormData);
+  assert.match(String(album.get('media')),/attach:\/\/start/);
+  assert.equal((album.get('end') as File).type,'image/jpeg');
+
+  assert.equal((await call('/reports/'+rows[0].id+'/review',owner,'POST',{version:1,decision:'approved'})).status,200);
+  assert.equal((await call('/reports/'+rows[1].id+'/review',owner,'POST',{version:1,decision:'rejected',note:'Проверка отклонения'})).status,200);
+  for(let i=0;i<20&&await deliverNext(pool,send,botConfig);i++) {}
+  const lastEdit=events.filter(event=>event.method==='editMessageText').at(-1)?.payload as Record<string,unknown>;
+  assert.match(String(lastEdit.text),/Общая сумма: 250\s000 ₽[\s\S]*Статус: Отклонён/);
+  assert.equal((await pool.query('SELECT sum(amount)::text AS total FROM payouts')).rows[0].total,'250000');
+});

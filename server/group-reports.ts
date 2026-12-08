@@ -1,3 +1,4 @@
+import { prepareReportPhoto, type DownloadScreenshot } from './telegram-evidence.js';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { Problem } from './auth.js';
@@ -13,7 +14,7 @@ export const reportForm = [
   '5. Общая сумма: рассчитает бот',
   '6. Окончание КД: ___',
   '',
-  'Впишите свой счёт, тип стройки и время КД в формате ЧЧ:ММ. Добавьте два фото одним альбомом. На обоих должно быть видно /time.',
+  'Впишите свой счёт, тип стройки и время КД в формате ЧЧ:ММ. Добавьте два фото или два JPG-файла до 8 МБ. На обоих должно быть видно /time.',
 ].join('\n');
 
 type Details = { account: string; kind: Kind; cooldown: string };
@@ -68,7 +69,7 @@ async function parseDetails(db:Parameters<typeof effectiveRates>[0],fields:Retur
   return 'Укажите «Стройка: Средняя» или «Стройка: Высокая». Если типа нет, премия в форме должна совпадать с одной из действующих ставок.';
 }
 
-export async function collectGroupReport(pool: Pool, owner: string, input: GroupInput): Promise<string | undefined> {
+export async function collectGroupReport(pool: Pool, owner: string, input: GroupInput,download?:DownloadScreenshot): Promise<string | undefined> {
   const fields = input.text ? reportFields(input.text) : undefined;
   if (!fields && !input.photo) return;
   return transaction(pool, async db => {
@@ -103,6 +104,7 @@ export async function collectGroupReport(pool: Pool, owner: string, input: Group
     const newAlbum = input.albumId && current?.album_id && input.albumId !== current.album_id;
     const photos = newAlbum ? [] : current?.photos ?? [];
     if (input.photo) {
+      if((input.photo.fileSize??0)>8*1024*1024) return 'JPG-файл должен быть не больше 8 МБ.';
       if (photos.some(photo=>photo.uniqueId===input.photo!.uniqueId)) return 'Нужны два разных скриншота.';
       photos.push({ ...input.photo, messageId:input.messageId });
     }
@@ -120,11 +122,11 @@ export async function collectGroupReport(pool: Pool, owner: string, input: Group
 
     await db.query('SAVEPOINT group_report');
     try {
-      await completedReport(db,actor,{ ...details, requestId:randomUUID() }, async()=>[photos[0],photos[1]], {
+      await completedReport(db,actor,{ ...details, requestId:randomUUID() }, async()=>Promise.all([prepareReportPhoto(photos[0],download),prepareReportPhoto(photos[1],download)]), {
         sourceChat:input.chat,sourceTopic:input.topic,sourceMessage:photos[0].messageId,
       });
     } catch (error) {
-      if (!(error instanceof Problem)) throw error;
+      if (!(error instanceof Problem) || error.status>=500) throw error;
       await db.query('ROLLBACK TO SAVEPOINT group_report');
       await db.query('DELETE FROM telegram_report_drafts WHERE chat_id=$1 AND topic_id=$2 AND deputy_id=$3', [...key]);
       return error.message + ' Отправьте форму и два новых скриншота.';
