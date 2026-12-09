@@ -45,7 +45,18 @@ test('На телефоне владелец видит неактивного �
   const profile=page.getByRole('dialog',{name:'Quiet_Builder'});
   await profile.getByRole('button',{name:'Удалить сотрудника',exact:true}).waitFor();
   await fits(page);
-  await page.goto(app.url+'?view=broadcasts&section=announcement');
+  let announcementLink:string|undefined;
+  await handleUpdate(app.pool,async (method,payload)=>{
+    if(method==='sendMessage'&&!(payload instanceof FormData)) {
+      const markup=payload.reply_markup as {inline_keyboard?:{web_app?:{url:string}}[][]}|undefined;
+      announcementLink=markup?.inline_keyboard?.[0]?.[0]?.web_app?.url;
+    }
+    return {} as never;
+  },{...botConfig,PUBLIC_URL:app.url},{
+    update_id:61100,message:{from:{id:owner},chat:{id:owner,type:'private'},text:'📌 Объявление'},
+  });
+  assert.ok(announcementLink);
+  await page.goto(announcementLink);
   await page.getByRole('heading',{name:'Закреплённое объявление',exact:true}).waitFor();
   assert.deepEqual(errors,[]);
 });

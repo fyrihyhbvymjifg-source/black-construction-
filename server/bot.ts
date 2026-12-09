@@ -15,7 +15,7 @@ import { handleOperations, operationSettings, quietAt, scheduleOperations } from
 import { listInactiveMembers, readInactivitySettings } from './team-inactivity.js';
 import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
-import { backToMenu, cabinetButton, candidateMenu, keyboardBack, keyboardMore, memberMenu, replyKeyboardAction, replyMenu, showBotScreen } from './bot-menu.js';
+import { backToMenu, cabinetButton, candidateMenu, isReplyAppKey, keyboardBack, keyboardMore, memberMenu, replyAppScreen, replyKeyboardAction, replyMenu, showBotScreen } from './bot-menu.js';
 
 async function pendingTraining(db:Pool|PoolClient,deputy:string) {
   return (await db.query<{step:number}>(
@@ -167,7 +167,8 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   if(keyboardMessage?.chat.type==='private'&&keyboardMessage.from?.id===keyboardMessage.chat.id&&keyboardMessage.text&&!keyboardMessage.reply_to_message) {
     const text=keyboardMessage.text.trim();
     const action=replyKeyboardAction(text);
-    if(action||text===keyboardMore||text===keyboardBack) {
+    const opensApp=isReplyAppKey(text);
+    if(action||opensApp||text===keyboardMore||text===keyboardBack) {
       const id=String(keyboardMessage.from.id);
       const actor=await actorFor(pool,{id,name:''},config.OWNER_ID).catch(error=>{
         if(!(error instanceof Problem))throw error;
@@ -177,10 +178,16 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       if(action&&(!action.role||action.role===role)) {
         update={...update,message:{...keyboardMessage,text:action.command}};
       } else {
-        const menu=replyMenu(config.PUBLIC_URL,role,text===keyboardMore,{
+        const options={
           training:role==='deputy'?await pendingTraining(pool,id):undefined,reviewer:actor?.reviewer,
-        });
-        await send('sendMessage',{chat_id:id,...menu,...(action?{text:'Эта кнопка недоступна для вашей роли. Меню обновлено.'}:{})});
+        };
+        const screen=opensApp?replyAppScreen(config.PUBLIC_URL,text,role,options):undefined;
+        if(screen) {
+          await showBotScreen(send,id,screen);
+          return;
+        }
+        const menu=replyMenu(config.PUBLIC_URL,role,text===keyboardMore,options);
+        await send('sendMessage',{chat_id:id,...menu,...(action||opensApp?{text:'Эта кнопка недоступна для вашей роли или больше не актуальна. Меню обновлено.'}:{})});
         return;
       }
     }

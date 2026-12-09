@@ -6,11 +6,12 @@ type Callback = NonNullable<Update['callback_query']>;
 
 export const backToMenu = {text:'⬅ Назад в меню',callback_data:'menu:home'};
 
-export function cabinetButton(publicUrl:string,label:string,view?:string,reportId?:string) {
+export function cabinetButton(publicUrl:string,label:string,view?:string,reportId?:string,section?:string) {
   const url = new URL(publicUrl);
   if(view==='construction') url.searchParams.set('flow','construction');
   else if(view) url.searchParams.set('view',view);
   if(reportId) url.searchParams.set('report',reportId);
+  if(section) url.searchParams.set('section',section);
   return {text:label,web_app:{url:url.href}};
 }
 
@@ -100,24 +101,18 @@ export const keyboardMore='⋯ Ещё';
 export const keyboardBack='⬅️ Назад';
 export function replyKeyboardAction(text:string) { return chatActions.get(text); }
 
-export function replyMenu(publicUrl:string,role:MenuRole,more=false,{training,reviewer}: {
+type MenuOptions = {
   training?:{step:number};reviewer?:boolean;
-}={}) {
-  type Key={text:string;web_app?:{url:string}};
+};
+type Key={text:string; app?:{view?:string;section?:string}};
+
+function replyRows(role:MenuRole,more:boolean,{training,reviewer}:MenuOptions) {
   const key=(text:string):Key=>({text});
-  const app=(text:string,view?:string,section?:string):Key=>{
-    const button=cabinetButton(publicUrl,text,view);
-    if(section) {
-      const url=new URL(button.web_app.url);
-      url.searchParams.set('section',section);
-      button.web_app.url=url.href;
-    }
-    return button;
-  };
+  const app=(text:string,view?:string,section?:string):Key=>({text,app:{view,section}});
   const cabinet=[app('📊 Кабинет'),app('📅 Сегодня','today')];
   const help=[key('🏆 Конкурс'),key('❓ Инструкция')];
   const back=[key(keyboardBack)];
-  const keyboard:Key[][]=role==='candidate'?[
+  return role==='candidate'?[
     [key('📨 Подать заявку'),key('📋 Статус заявки')],
     [key('❓ Как это работает'),key('💰 Условия выплат')],
   ]:role==='owner'?more?[
@@ -140,6 +135,29 @@ export function replyMenu(publicUrl:string,role:MenuRole,more=false,{training,re
     [app('💳 Мои выплаты','payments'),app('🏦 Мой счёт','profile')],
     cabinet,[...(training?[app(training.step>0?'🎓 Продолжить обучение':'🎓 Пройти обучение','training')]:[]),key(keyboardMore)],
   ];
+}
+
+const appLabels = new Set([
+  ...replyRows('owner',false,{}), ...replyRows('owner',true,{}),
+  ...replyRows('deputy',false,{training:{step:0}}), ...replyRows('deputy',false,{training:{step:1}}),
+  ...replyRows('deputy',true,{reviewer:true}),
+].flat().filter(key=>key.app).map(key=>key.text));
+
+export function isReplyAppKey(text:string) {return appLabels.has(text);}
+
+export function replyAppScreen(publicUrl:string,text:string,role:MenuRole,options:MenuOptions):Screen|undefined {
+  const key=[...replyRows(role,false,options),...replyRows(role,true,options)].flat().find(key=>key.text===text);
+  if(!key?.app) return;
+  const {view,section}=key.app;
+  return {
+    text,
+    reply_markup:{inline_keyboard:[[cabinetButton(publicUrl,'Открыть в кабинете',view,undefined,section)]]},
+  };
+}
+
+export function replyMenu(publicUrl:string,role:MenuRole,more=false,options:MenuOptions={}) {
+  // Telegram launches reply-keyboard Web Apps without signed user data.
+  const keyboard=replyRows(role,more,options).map(row=>row.map(({text})=>({text})));
   return {
     text:role==='candidate'?candidateMenu().text:memberMenu(publicUrl,role,more).text,
     reply_markup:{keyboard,resize_keyboard:true,one_time_keyboard:false,is_persistent:false},

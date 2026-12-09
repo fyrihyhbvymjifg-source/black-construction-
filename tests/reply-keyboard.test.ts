@@ -6,7 +6,8 @@ import { botConfig, deputy, other, owner, setup } from './helpers.js';
 test('Нижняя клавиатура показывает действия по роли и обновляется при обучении',async t=>{
   const {call,close,pool}=await setup();t.after(close);
   assert.equal((await call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Keyboard_Builder',weeklyNorm:2})).status,200);
-  const messages:{chat_id:unknown;text:unknown;reply_markup?:{keyboard?:{text:string;web_app?:{url:string}}[][];inline_keyboard?:unknown}}[]=[];
+  type Button={text:string;web_app?:{url:string}};
+  const messages:{chat_id:unknown;text:unknown;reply_markup?:{keyboard?:Button[][];inline_keyboard?:Button[][]}}[]=[];
   const send:TelegramCall=async(method,payload)=>{
     if(method==='sendMessage'&&!(payload instanceof FormData)) messages.push(payload as typeof messages[number]);
     return {message_id:123} as never;
@@ -17,16 +18,29 @@ test('Нижняя клавиатура показывает действия п
   });
   const keyboard=()=>messages.at(-1)?.reply_markup?.keyboard?.flat()??[];
   const button=(label:string)=>keyboard().find(item=>item.text===label);
+  const openSection=async(user:number,label:string,expected:string)=>{
+    assert.ok(button(label));
+    await say(user,label);
+    const message=messages.at(-1);
+    assert.equal(String(message?.chat_id),String(user));
+    const url=new URL(message?.reply_markup?.inline_keyboard?.[0]?.[0]?.web_app?.url??'');
+    assert.equal(url.origin,new URL(botConfig.PUBLIC_URL).origin);
+    assert.equal(url.search,expected);
+  };
   const drain=async()=>{for(let i=0;i<10&&await deliverNext(pool,send,botConfig);i++) {}};
   await say(owner,'/start');
-  assert.ok(button('📣 Рассылки')?.web_app?.url.endsWith('?view=broadcasts'));
+  assert.ok(keyboard().every(key=>!key.web_app));
+  await openSection(owner,'📣 Рассылки','?view=broadcasts');
   await say(owner,'⋯ Ещё');
-  assert.ok(button('⏳ Неактивные')?.web_app?.url.endsWith('?view=team&section=inactivity'));
-  assert.ok(button('📌 Объявление')?.web_app?.url.endsWith('?view=broadcasts&section=announcement'));
+  await openSection(owner,'⏳ Неактивные','?view=team&section=inactivity');
+  await say(owner,'⋯ Ещё');
+  await openSection(owner,'📌 Объявление','?view=broadcasts&section=announcement');
   await say(owner,'⬅️ Назад');
-  assert.ok(button('📣 Рассылки'));
+  await openSection(owner,'📊 Кабинет','');
   await say(other,'/start');
   assert.ok(button('📨 Подать заявку'));
+  await say(other,'📣 Рассылки');
+  assert.equal(messages.at(-1)?.reply_markup?.inline_keyboard,undefined);
   await say(other,'📋 Статус заявки');
   assert.match(String(messages.at(-1)?.text),/не подавали заявку/);
   await say(other,'📨 Подать заявку');
@@ -34,9 +48,13 @@ test('Нижняя клавиатура показывает действия п
 
   await say(deputy,'⋯ Ещё');
   assert.equal(button('🔍 Проверка команды'),undefined);
+  await say(deputy,'🔍 Проверка команды');
+  assert.equal(messages.at(-1)?.reply_markup?.inline_keyboard,undefined);
   await pool.query('UPDATE deputies SET reviewer=true WHERE telegram_id=$1',[String(deputy)]);
   await say(deputy,'⋯ Ещё');
-  assert.ok(button('🔍 Проверка команды'));
+  await openSection(deputy,'🔍 Проверка команды','?view=reviewer');
+  await say(deputy,'⬅️ Назад');
+  await openSection(deputy,'📝 Подать отчёт','?flow=construction');
   await say(deputy,'💰 Прибыль');
   assert.match(String(messages.at(-1)?.text),/недоступна для вашей роли/);
   assert.equal(button('💰 Прибыль'),undefined);
@@ -52,7 +70,7 @@ test('Нижняя клавиатура показывает действия п
   assert.equal(accepted.status,200);
   const {id}=await accepted.json();
   await drain();
-  assert.ok(button('🎓 Пройти обучение'));
+  await openSection(deputy,'🎓 Пройти обучение','?view=training');
   for(let step=0;step<4;step++) {
     assert.equal((await call('/training/'+id+'/advance',deputy,'POST',{step})).status,200);
     if(step===0) {await drain();assert.ok(button('🎓 Продолжить обучение'));}
