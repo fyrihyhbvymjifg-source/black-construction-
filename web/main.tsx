@@ -44,7 +44,23 @@ function Loading() {
 }
 
 function StartupReady() {
-  useLayoutEffect(()=>{document.getElementById('startup')?.remove();},[]);
+  useLayoutEffect(()=>{
+    const startup=document.getElementById('startup');
+    if(!startup)return;
+    if(document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches||performance.now()<220) {
+      startup.remove();
+      return;
+    }
+    startup.setAttribute('aria-hidden','true');
+    startup.classList.add('startup-exit');
+    const remove=()=>startup.remove();
+    const finish=(event:AnimationEvent)=>{
+      if(event.target===startup&&event.animationName==='startup-exit')remove();
+    };
+    const fallback=setTimeout(remove,240);
+    startup.addEventListener('animationend',finish);
+    return ()=>{clearTimeout(fallback);startup.removeEventListener('animationend',finish);};
+  },[]);
   return null;
 }
 

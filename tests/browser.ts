@@ -689,7 +689,7 @@ test('Мобильный черновик сохраняет счёт и фот�
   assert.deepEqual(errors,[]);
 });
 
-test('Заставка появляется до загрузки кабинета, а фон можно остановить',async t=>{
+test('Заставка KRISTVAVE ждёт кабинет, поддерживает уменьшение анимации и скрывается после загрузки',async t=>{
   const {app,browser}=await setupBrowser(t);
   const context=await browser.newContext({...devices['iPhone 13']});
   let releaseDashboard!:()=>void;
@@ -702,14 +702,20 @@ test('Заставка появляется до загрузки кабинет
   const {page,errors}=await open(context,app.url,owner);
   const startup=page.locator('#startup');
   await startup.getByText('Загружаем кабинет KRISTVAVE…',{exact:true}).waitFor();
-  assert.equal(await startup.locator('.startup-hoist').evaluate(node=>getComputedStyle(node,'::before').animationName),'startup-lift');
+  const slashes=startup.locator('.startup-slash');
+  assert.equal(await slashes.count(),2);
+  assert.equal(await slashes.first().evaluate(node=>getComputedStyle(node).animationName),'startup-forge');
   await fits(page);
-  const bay=await startup.locator('.startup-bay').boundingBox();
+  const bay=await startup.locator('.startup-lockup').boundingBox();
   assert.ok(bay&&bay.x>=0&&bay.x+bay.width<=(page.viewportSize()?.width??0));
-  const scene=await startup.locator('.startup-scene').boundingBox();
+  const scene=await startup.locator('.startup-field').boundingBox();
   assert.ok(bay&&scene&&scene.x+scene.width<bay.x+bay.width);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await slashes.first().evaluate(node=>getComputedStyle(node).animationName),'none');
+  assert.equal(await startup.locator('.startup-orbit').evaluate(node=>getComputedStyle(node,'::after').animationName),'none');
+  await page.emulateMedia({reducedMotion:'no-preference'});
   if(process.env.BC_DESIGN_SCREENSHOTS) await page.screenshot({
-    path:process.env.BC_DESIGN_SCREENSHOTS+'/crane-startup.png',animations:'disabled',scale:'css',
+    path:process.env.BC_DESIGN_SCREENSHOTS+'/logo-startup.png',animations:'disabled',scale:'css',
   });
   releaseDashboard();
   await startup.waitFor({state:'detached'});

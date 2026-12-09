@@ -7,89 +7,100 @@
   <title>KRISTVAVE</title>
   <style>
     #startup {
-      box-sizing:border-box; position:fixed; inset:0; z-index:100; display:grid; grid-template-columns:minmax(0,1fr); place-items:center;
-      padding:16px; overflow:auto; background:#0e101b; color:#f0f3f5;
-      font-family:system-ui,sans-serif;
+      box-sizing:border-box;position:fixed;inset:0;z-index:100;isolation:isolate;
+      display:grid;place-items:center;overflow:auto;
+      padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));
+      background:radial-gradient(ellipse at 50% 45%,#22153d 0%,#111122 46%,#0e101b 75%);
+      color:#f8f3ff;font-family:system-ui,sans-serif;
     }
     #startup * { box-sizing:border-box; }
-    .startup-bay {
-      width:min(100%,480px); padding:14px; border:1px solid #675480; border-radius:20px;
-      background:radial-gradient(ellipse at 68% 32%,#32264c,transparent 71%),#1b1e2d;
-      box-shadow:0 25px 85px #05070c9e;
+    #startup::before {
+      content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;
+      background-image:linear-gradient(#b99af41d 1px,transparent 1px),linear-gradient(90deg,#b99af41d 1px,transparent 1px);
+      background-size:34px 34px;background-position:center;
+      mask-image:radial-gradient(ellipse at center,#000 5%,transparent 72%);
     }
-    .startup-scene {
-      position:relative; isolation:isolate; overflow:hidden; width:100%; min-height:170px; aspect-ratio:2.05;
-      border:1px solid #4a3e62; border-radius:11px;
-      background:repeating-linear-gradient(90deg,transparent 0 23px,#b99af416 23px 24px),
-        repeating-linear-gradient(0deg,transparent 0 23px,#b99af416 23px 24px),#141524;
+    #startup.startup-exit { pointer-events:none;animation:startup-exit 190ms ease-in both; }
+    .startup-lockup { width:min(100%,328px);text-align:center; }
+    .startup-field {
+      width:clamp(150px,47vw,218px);aspect-ratio:1;margin:0 auto 15px;
+      position:relative;display:grid;place-items:center;isolation:isolate;
+      animation:startup-field-in 440ms cubic-bezier(.16,1,.3,1) both;
     }
-    .startup-ground {
-      position:absolute; inset:auto 0 0; height:15%; border-top:1px solid #786397;
-      background:repeating-linear-gradient(125deg,#9159df21 0 9px,transparent 9px 18px),#1d2032;
+    .startup-field::before,.startup-field::after {
+      content:'';position:absolute;pointer-events:none;inset:11%;border-radius:34%;z-index:-1;
     }
-    .startup-mast,.startup-jib {
-      position:absolute; border:1px solid #a788d9;
-      background:repeating-linear-gradient(137deg,#b99af424 0 6px,#b99af468 7px 8px,#261d3d 9px 15px);
+    .startup-field::before {
+      transform:rotate(12deg);border:1px solid #9867ff52;
+      background:radial-gradient(ellipse at center,#9259df3a,transparent 76%),#1b142ba6;
+      box-shadow:0 12px 58px #701dea40,inset 0 0 24px #7444bd30;
     }
-    .startup-mast { left:12%; top:13%; bottom:15%; width:7%; }
-    .startup-jib { left:7%; right:9%; top:16%; height:9%; }
-    .startup-jib::after {
-      content:''; position:absolute; right:3%; top:-5px; width:6px; height:6px; border-radius:50%;
-      background:#e2cbff; box-shadow:0 0 12px #b99af4;
+    .startup-field::after { transform:rotate(-12deg);border:1px solid #b99af440; }
+    .startup-orbit { position:absolute;inset:3%;z-index:-1;border:1px solid #8e58e32b;border-radius:50%; }
+    .startup-orbit::after {
+      content:'';position:absolute;inset:-1px;border-radius:inherit;
+      border:1px solid transparent;border-top-color:#e3c4ff;border-right-color:#9960f5a0;
+      animation:startup-trace 2.8s linear infinite;
     }
-    .startup-hoist {
-      position:absolute; display:grid; justify-items:center; align-items:start;
-      --cable:clamp(23px,9vw,45px); top:24%; right:10%; width:66%;
+    .startup-emblem {
+      position:relative;display:grid;grid-template-columns:repeat(2,1fr);align-items:center;
+      gap:10%;width:43%;height:47%;transform:skewX(-29deg);
     }
-    .startup-hoist::before {
-      content:''; height:var(--cable); width:1px; background:#b99af4;
-      animation:startup-lift .9s cubic-bezier(.2,.8,.25,1) both;
+    .startup-slash {
+      display:block;height:93%;border-radius:9px;overflow:hidden;position:relative;
+      background:linear-gradient(172deg,#f3e7ff 1%,#c89aff 30%,#9255f0 64%,#6e35cd);
+      box-shadow:inset 0 1px 2px #fff8,0 0 28px #ad66f89e;
+      animation:startup-forge 590ms cubic-bezier(.2,.8,.25,1) both;
     }
+    .startup-slash + .startup-slash { height:76%;align-self:end;margin-bottom:3%;animation-delay:90ms; }
+    .startup-slash::after {
+      content:'';position:absolute;inset:-28% 0 0;background:linear-gradient(155deg,transparent 35%,#fff9 50%,transparent 64%);
+      animation:startup-sheen 720ms 320ms ease-out both;
+    }
+    .startup-slash + .startup-slash::after { animation-delay:435ms; }
     .startup-wordmark {
-      position:relative; transform-origin:50% 0;
-      width:100%; padding:11px 9px; display:grid; gap:4px; justify-items:center;
-      border:1px solid #9e7ac9; border-radius:7px; background:#2c2046; color:#f0f3f5;
-      font-size:clamp(17px,5vw,33px); font-weight:900; letter-spacing:.13em; line-height:1;
-      box-shadow:0 7px 22px #090e1677;
-      animation:startup-sway .9s cubic-bezier(.2,.8,.25,1) both;
+      display:block;margin:0;line-height:1;font-size:clamp(25px,8vw,42px);
+      font-weight:850;letter-spacing:.18em;padding-left:.18em;
+      animation:startup-caption-in 450ms 130ms cubic-bezier(.16,1,.3,1) both;
     }
-    .startup-wordmark::before {
-      content:''; position:absolute; top:-5px; left:calc(50% - 4px);
-      width:8px; height:8px; border:1px solid #b99af4; border-radius:50%; background:#251e39;
-    }
-    .startup-wordmark b { color:#b99af4; font-size:.57em; letter-spacing:.12em; }
-    .startup-status { margin:13px 1px 9px; font-size:12px; color:#d7cbe9; }
-    .startup-track { height:4px; overflow:hidden; border-radius:10px; background:#3b3151; }
+    .startup-status { margin:13px 0 11px;font-size:12px;color:#c5b9dd; }
+    .startup-track { height:3px;width:min(124px,58%);margin:auto;overflow:hidden;border-radius:6px;background:#3c2b54; }
     .startup-track::before {
-      content:''; display:block; height:100%; width:42%; border-radius:inherit;
-      background:linear-gradient(90deg,#9159df,#d5b9fc); animation:startup-scan 1.65s ease-in-out infinite;
+      content:'';display:block;height:100%;width:39%;border-radius:inherit;
+      background:linear-gradient(90deg,#8045db,#e9d2ff);animation:startup-scan 1.6s ease-in-out infinite;
     }
-    @keyframes startup-lift {
-      from { height:calc(var(--cable) + 22px); }
-      to { height:var(--cable); }
+    @keyframes startup-field-in { from { opacity:.15;transform:scale(.88); } to { opacity:1;transform:scale(1); } }
+    @keyframes startup-forge {
+      from { opacity:0;transform:translate3d(-12px,21px,0) scaleY(.66); }
+      to { opacity:1;transform:translate3d(0,0,0) scaleY(1); }
     }
-    @keyframes startup-sway {
-      0% { transform:rotate(4deg); }
-      68% { transform:rotate(-1.5deg); }
-      100% { transform:none; }
-    }
+    @keyframes startup-sheen { from { transform:translateY(-65%); } to { transform:translateY(100%); } }
+    @keyframes startup-caption-in { from { opacity:0;transform:translateY(7px); } to { opacity:1;transform:none; } }
+    @keyframes startup-trace { to { transform:rotate(360deg); } }
     @keyframes startup-scan {
-      0% { transform:translateX(-104%); }
-      100% { transform:translateX(245%); }
+      from { transform:translateX(-104%); }
+      to { transform:translateX(265%); }
+    }
+    @keyframes startup-exit { to { opacity:0; } }
+    @media (max-height:420px) {
+      .startup-field { width:min(135px,42vh);margin-bottom:10px; }
+      .startup-status { margin:8px 0; }
     }
     @media (prefers-reduced-motion:reduce) {
-      .startup-hoist::before,.startup-wordmark,.startup-track::before { animation:none; }
-      .startup-track::before { transform:translateX(69%); }
+      #startup *,#startup *::after,#startup *::before { animation:none; }
+      .startup-slash::after { display:none; }
+      .startup-track::before { transform:translateX(78%); }
     }
   </style>
 </head>
 <body>
   <div id="startup">
-    <div class="startup-bay">
-      <div class="startup-scene" aria-hidden="true">
-        <span class="startup-ground"></span><span class="startup-mast"></span><span class="startup-jib"></span>
-        <div class="startup-hoist"><span class="startup-wordmark">KRISTVAVE <b>BLACK RUSSIA</b></span></div>
+    <div class="startup-lockup">
+      <div class="startup-field" aria-hidden="true">
+        <span class="startup-orbit"></span>
+        <span class="startup-emblem"><i class="startup-slash"></i><i class="startup-slash"></i></span>
       </div>
+      <p class="startup-wordmark">KRISTVAVE</p>
       <p class="startup-status" role="status">Загружаем кабинет KRISTVAVE…</p>
       <div class="startup-track" aria-hidden="true"></div>
       <noscript><p class="startup-status">Включите JavaScript, чтобы открыть кабинет.</p></noscript>
