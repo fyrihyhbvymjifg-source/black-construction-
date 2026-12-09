@@ -1,0 +1,92 @@
+/* BLACK RUSSIA-inspired construction UI — restrained charcoal / signal red.
+   Uses the project's existing construction-night imagery; no external assets. */
+:root {
+  --bg:#0d0f12;
+  --side:#121416;
+  --card:#1b1e22;
+  --line:#30353a;
+  --muted:#aab0b8;
+  --accent:#ec4244;
+  --on-accent:#ffffff;
+  --gold:#f3be75;
+  --blue:#c1ccd9;
+  --green:#77d4a9;
+}
+body { background:#0d0f12; }
+.top { background:#121416f2; border-color:#30353a; }
+.sidebar { background:#121416; border-color:#30353a; }
+.brand-mark { border-radius:9px; color:#fff; background:#dc3437; box-shadow:none; }
+.brand span,.nav-count { color:var(--accent); }
+.nav-link.selected { color:#fff; background:#9f232730; border-color:#b3383d55; }
+.nav-link.selected::before { background:var(--accent); }
+.nav-count { background:#ec42441e; }
+.calendar,.icon-btn { background:#1b1e22; border-color:#383c42; }
+.bell i { background:var(--accent); }
+.hero { background:#141719; border:1px solid #3b4146; border-radius:15px; }
+.hero::before {
+  background:linear-gradient(90deg,#0d1013f5 0%,#101317d4 34%,#10131750 78%),
+    url('/construction-night.webp') right center / cover no-repeat;
+}
+.hero::after { background:linear-gradient(0deg,#0c0f12a8,transparent); }
+.hero-account { background:#16191ce8; border-color:#a73b405e; color:#f1d8d8; }
+.hero-account > span { background:var(--accent); }
+.hero h1 { letter-spacing:-.043em; text-shadow:0 3px 14px #000b; }
+.hero h1 em { color:#f04d4e; }
+.hero p { color:#e0e0e1; }
+.primary,.construction-primary {
+  background:#d9383c;
+  border-color:#e8575a;
+  color:#fff;
+  border-radius:9px;
+  box-shadow:none;
+}
+.primary:hover,.construction-primary:hover { background:#e3484b; box-shadow:none; }
+.secondary { background:#24272b; border-color:#41464b; color:#f1f1f1; }
+.secondary:hover { background:#30353a; }
+.workspace-hero .secondary { background:#232629ed; border-color:#4b5055; }
+.hero-summary button { background:#1b1e22f2; border-color:#3a4045; border-radius:10px; }
+.hero-summary button:hover { background:#262a2e; border-color:#945052; }
+.hero-summary button > svg:first-child { color:#f06667; }
+.priority-card { background:#1e2125; border-color:#714247; }
+.priority-icon { background:#3a2529; border-color:#714247; color:#f16667; }
+.priority-card small { color:#f16667; }
+.brand-mark,.nav-link,.card,.panel,.section-card,.quick-actions button,.list-row { box-shadow:none; }
+.nav-link.selected,.bottom-nav button.selected { color:#ff7575; }
+.metric:first-child { background:#202125; }
+.metric:first-child .metric-icon { color:#f16667; background:#3f292c; }
+.metric:first-child strong,.metric:first-child .metric-arrow { color:#ff7777; }
+.metric-icon.gold { color:#ffc58c; background:#3a3026; }
+.metric-icon.blue { color:#b8cce4; background:#29313d; }
+.quick-actions button:hover,.list-row:hover { border-color:#775052; }
+.segments button.current { background:#7e292b4a; color:#ff8b89; }
+.chart-line { stroke:#f16867; }
+.finance-total { background:#202227; border-color:#554248; }
+.finance-total strong { color:#ff8583; }
+.rate-card { background:#1c1e22; }
+.side-telegram,.support-link { background:#1f2226; border-color:#373d42; }
+@media (max-width:900px) {
+  .hero::before {
+    background:linear-gradient(0deg,#101316ed 0%,#111418b0 38%,#11141844 89%),
+      url('/construction-night-mobile.webp') 78% center / cover no-repeat;
+  }
+  .bottom-nav {
+    background:#191c20f5; border:1px solid #373c42;
+    border-radius:14px; box-shadow:0 8px 26px #0009;
+  }
+  .bottom-nav button.selected { background:#de3e4226; color:#ff8381; }
+}
+@media (max-width:580px) {
+  .workspace-hero::before {
+    background-image:linear-gradient(0deg,#101316f4 0%,#111418b0 53%,#11141828 100%),
+      url('/construction-night-mobile.webp');
+    background-position:center,center 32%;
+    background-size:cover;
+  }
+  .workspace-hero .hero-inner { padding:18px 17px; }
+  .workspace-hero h1 { font-size:clamp(34px,10.5vw,53px); }
+  .hero-account { font-size:10px; }
+  .workspace-hero .hero-action { font-size:12px; min-height:46px; }
+  .hero-summary button { min-height:63px; }
+  .bottom-nav { margin:0 8px; bottom:7px; padding:4px 4px max(4px,env(safe-area-inset-bottom)); }
+  .bottom-nav button { min-width:0; }
+}
