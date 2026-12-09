@@ -16,6 +16,7 @@ import './operations.css';
 import './contest.css';
 import './upgrade.css';
 import './workspace.css';
+import './black-russia.css';
 
 const AnalyticsPage = lazy(() => import('./pages.js').then(module => ({default:module.AnalyticsPage})));
 const History = lazy(() => import('./pages.js').then(module => ({default:module.History})));
