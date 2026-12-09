@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Trophy, UserRound, X } from 'lucide-react';
 import { api, dt, evidence, rub, type Dashboard, type Report, type Transfer } from './api.js';
 import { ActionForm, Empty, Modal, Notice, Panel, ReportList } from './ui.js';
+import { TrainingAssignmentControl } from './training.js';
 export function CopyValue({value,label}:{value:string;label:string}) {
   const [message,setMessage]=useState('');
   return <button type="button" className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(value);setMessage('Скопировано');}catch{setMessage('Выделите и скопируйте: '+value);}}}><Copy size={15}/>{message||label}</button>;
@@ -125,16 +126,27 @@ export function Ranking() {
   const {value,error}=useLoad<{telegram_id:string;nickname:string;count:number;profit:string}[]>('/ranking?days='+days);
   return <Panel title="Рейтинг заместителей" subtitle="По одобренным стройкам" action={<Trophy/>}><div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} onClick={()=>setDays(n)}>{n} дн.</button>)}</div><label className="ranking-sort">Сортировать<select value={sort} onChange={e=>setSort(e.target.value)}><option value="count">По стройкам</option><option value="profit">По прибыли компании</option></select></label>{error&&<Notice>{error}</Notice>}{value?.slice().sort((a,b)=>Number(b[sort as 'count'|'profit'])-Number(a[sort as 'count'|'profit'])).map((r,i)=><div className="list-row" key={r.telegram_id}><span className="rank">{i+1}</span><span className="row-label"><strong>{r.nickname}</strong><small>{r.count} строек</small></span><strong>{rub(r.profit)}</strong></div>)}</Panel>;
 }
-export function Applications() {
+export function Applications({timezone,onAccepted}:{timezone:string;onAccepted:()=>void}) {
   const {value,error,reload}=useLoad<{id:string;telegram_id:string;nickname:string;experience:string;availability:string;status:string;owner_note:string;answers:{question:string;answer:string}[]}[]>('/owner/applications');
-  const [chosen,setChosen]=useState<string>();const row=value?.find(r=>r.id===chosen);
+  const [chosen,setChosen]=useState<string>();
+  const [approved,setApproved]=useState<{id:string;telegram_id:string;nickname:string}>();
+  const row=value?.find(r=>r.id===chosen);
   return <Panel title="Заявки на заместителя" subtitle="Кандидат заполняет анкету через /start в боте">{error&&<Notice>{error}</Notice>}{value?.filter(r=>r.status==='pending').map(r=><button className="list-row" key={r.id} onClick={()=>setChosen(r.id)}><span className="row-label"><strong>{r.nickname}</strong><small>{r.availability}</small></span><span>Рассмотреть →</span></button>)}{value&&!value.some(r=>r.status==='pending')&&<Empty title="Новых заявок нет"/>}
     {row&&<Modal title={'Заявка · '+row.nickname} close={()=>setChosen(undefined)}><p className="report-note">Опыт: {row.experience}</p><p className="report-note">Активность: {row.availability}</p><p className="muted">Telegram ID: {row.telegram_id}</p>
       {row.answers?.map((item,index)=><p key={index} className="report-note"><strong>{item.question}</strong> {item.answer}</p>)}
       <ActionForm label="Сохранить заметку" submit={async form=>{await api('/owner/applications/'+row.id+'/note','PUT',{note:String(form.get('note'))});reload();}}>
         <label>Личная заметка о кандидате<textarea name="note" maxLength={1000} defaultValue={row.owner_note}/></label>
       </ActionForm>
-      <ActionForm label="Сохранить решение" submit={async form=>{await api('/owner/applications/'+row.id,'POST',{accept:form.get('decision')==='yes'});reload();setChosen(undefined);}}><label>Решение<select name="decision"><option value="yes">Принять в команду</option><option value="no">Отклонить заявку</option></select></label></ActionForm></Modal>}
+      <ActionForm label="Сохранить решение" submit={async form=>{
+        const accept=form.get('decision')==='yes';
+        await api('/owner/applications/'+row.id,'POST',{accept});
+        if(accept) {setApproved(row);onAccepted();}
+        setChosen(undefined);reload();
+      }}><label>Решение<select name="decision"><option value="yes">Принять в команду</option><option value="no">Отклонить заявку</option></select></label></ActionForm></Modal>}
+    {approved&&<Modal title={'Заявка принята · '+approved.nickname} close={()=>setApproved(undefined)}>
+      <p>Заместителю открыт доступ к кабинету.</p>
+      <TrainingAssignmentControl key={approved.id} deputy={approved.telegram_id} initial={null} timezone={timezone} onAssigned={onAccepted}/>
+    </Modal>}
   </Panel>;
 }
 type Day={day:string;count:number;approved:number;profit:string;premium:string};

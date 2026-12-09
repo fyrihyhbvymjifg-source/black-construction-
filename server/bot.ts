@@ -1,3 +1,4 @@
+import { deliverBroadcast, handleBroadcastReply } from './broadcasts.js';
 import { handleMemberScreen } from './member-screens.js';
 import { reportAttachment, type DownloadScreenshot, type TelegramAttachments } from './telegram-evidence.js';
 import { ensureTopics } from './topics.js';
@@ -22,6 +23,7 @@ export type Update = {
   update_id: number;
   message?: TelegramAttachments & {
     from?: { id: number; first_name?:string }; chat: Chat; text?: string; caption?: string;
+    reply_to_message?:{message_id:number};
     message_thread_id?: number; message_id?: number; media_group_id?: string;
   };
   callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: Chat; message_id: number; text?: string } };
@@ -154,6 +156,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     if(own) await send('revokeChatInviteLink',{chat_id:membership.chat.id,invite_link:used});
     return;
   }
+  if (await handleBroadcastReply(pool,send,update)) return;
   if (await handleOperations(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   if (await handleMemberScreen(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   const menuCallback=update.callback_query;
@@ -362,7 +365,8 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           return true;
         }
       }
-      if (event.kind === 'report') {
+      if (event.kind.startsWith('broadcast_')) deliveryResult=await deliverBroadcast(db,send,event.kind,event.data);
+      else if (event.kind === 'report') {
         const row = (await db.query(reportSelect + ' WHERE r.id=$1 FOR SHARE OF r', [data.id])).rows[0];
         if (!row || row.version !== Number(data.version)) { await complete(); return true; }
         if (!settings.group_id) {
@@ -370,21 +374,60 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           return true;
         }
         const chat = target(settings.group_id, settings.reports_topic);
-        const attached = data.sourceChat === settings.group_id &&
-          Number(data.sourceTopic) === (settings.reports_topic ?? 0) && Number.isSafeInteger(Number(data.sourceMessage));
-        if (!attached && !event.progress?.album) {
-          const images = (await db.query("SELECT stage,bytes,mime,telegram_file_id FROM evidence WHERE report_id=$1 ORDER BY stage DESC", [data.id])).rows;
-          if (images.length !== 2) throw new Error('incomplete evidence');
-          const form = new FormData();
-          Object.entries(chat).forEach(([key,value]) => form.set(key, String(value)));
-          form.set('media', JSON.stringify(images.map(image => ({ type: 'photo', media: image.telegram_file_id ?? ('attach://' + image.stage),
-            caption: `#${short(data.id)} · Скриншот ${image.stage === 'start' ? '1' : '2'}` }))));
-          for (const image of images) {
-            if (!image.telegram_file_id) form.set(image.stage, new Blob([new Uint8Array(image.bytes)], { type: image.mime }), image.stage + '.jpg');
+        const sourceMessage=Number(data.sourceMessage??row.source_message);
+        const attached=(data.sourceChat??row.source_chat)===settings.group_id &&
+          (data.sourceTopic===undefined||Number(data.sourceTopic)===(settings.reports_topic??0)) &&
+          Number.isSafeInteger(sourceMessage) && sourceMessage>0;
+        const album=row.telegram_photos?.chat===settings.group_id?row.telegram_photos:null;
+        const alreadyPublished=Boolean(row.telegram_message&&row.telegram_chat===settings.group_id);
+        let cabinetPhotos=false;
+        if(album||(!attached&&!alreadyPublished&&!event.progress?.album)) {
+          const images=(await db.query("SELECT stage,bytes,mime,telegram_file_id,sha256 FROM evidence WHERE report_id=$1 ORDER BY stage DESC",[data.id])).rows;
+          if(images.length!==2) throw new Error('incomplete evidence');
+          const media=(image:typeof images[number])=>({
+            type:'photo',media:image.telegram_file_id??('attach://'+image.stage),
+            caption:`#${short(data.id)} · Скриншот ${image.stage==='start'?'1':'2'}`,
+          });
+          const file=(form:FormData,image:typeof images[number])=>{
+            if(!image.telegram_file_id) form.set(image.stage,new Blob([new Uint8Array(image.bytes)],{type:image.mime}),image.stage+'.jpg');
+          };
+          if(album) {
+            for(const image of images) {
+              const published=album[image.stage];
+              if(!published){cabinetPhotos=true;continue;}
+              if(published.sha===image.sha256)continue;
+              const form=new FormData();
+              form.set('chat_id',settings.group_id);
+              form.set('message_id',String(published.id));
+              form.set('media',JSON.stringify(media(image)));
+              file(form,image);
+              try {await send('editMessageMedia',form);}
+              catch(error) {
+                if(!(error instanceof TelegramError)||error.apiCode!==400) throw error;
+                if(!/message is not modified/i.test(error.description??'')) {
+                  cabinetPhotos=true;
+                  continue;
+                }
+              }
+              published.sha=image.sha256;
+              await db.query('UPDATE reports SET telegram_photos=$2 WHERE id=$1',[data.id,album]);
+            }
+          } else {
+            const form=new FormData();
+            Object.entries(chat).forEach(([key,value])=>form.set(key,String(value)));
+            form.set('media',JSON.stringify(images.map(media)));
+            for(const image of images) file(form,image);
+            const sent=await send<{message_id:number}[]>('sendMediaGroup',form);
+            if(sent?.length===images.length&&sent.every(message=>Number.isSafeInteger(message.message_id))) {
+              const saved={chat:settings.group_id,...Object.fromEntries(images.map((image,index)=>[image.stage,
+                {id:sent[index].message_id,sha:image.sha256}]))};
+              await db.query('UPDATE reports SET telegram_photos=$2 WHERE id=$1',[data.id,saved]);
+            }
+            await db.query('UPDATE outbox SET progress=$2,last_error=NULL WHERE id=$1',[event.id,{album:true}]);
+            return true;
           }
-          await send('sendMediaGroup', form);
-          await db.query("UPDATE outbox SET progress='{\"album\":true}',last_error=NULL WHERE id=$1", [event.id]);
-          return true;
+        } else if(alreadyPublished&&Number(data.version)>1) {
+          cabinetPhotos=true;
         }
         const time = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: settings.timezone });
         const tariffs=await effectiveRates(db);
@@ -401,12 +444,26 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           `4. Сумма за стройку: ${format(premium)}`,
           `5. Общая сумма: ${format(balance.total)}\n   На проверке: ${format(balance.pending)} · К выплате: ${format(balance.owed)}`,
           row.cooldown ? `6. Окончание КД: ${row.cooldown}` : `6. Завершение: ${time.format(row.ended_at)}`,
+          ...(Number(data.version)>1?['Изменён · версия '+row.version]:[]),
+          ...(cabinetPhotos?['Актуальные скриншоты доступны в кабинете.']:[]),
           ...(row.comment ? ['Комментарий: ' + row.comment] : []),
           ...(row.premium ? ['Доход: '+format(row.revenue),'Аренда: '+format(row.rent),'Чистая прибыль владельца: '+format(Number(row.revenue)-Number(row.rent)-Number(row.premium))] : []),
         ].join('\n');
-        const published = await send<{message_id:number}>(row.telegram_message && row.telegram_chat===settings.group_id ? 'editMessageText':'sendMessage', { ...chat, ...(row.telegram_message && row.telegram_chat===settings.group_id ? {message_id:row.telegram_message}:{}), text: description+'\n\nСтатус: '+reportStatus(row.status)+(row.review_note?'\n'+row.review_note:''),
-          ...(attached && !row.telegram_message ? { reply_parameters: {message_id:Number(data.sourceMessage),allow_sending_without_reply:true} } : {}),
-          ...(row.status === 'submitted' ? { reply_markup: { inline_keyboard:reviewKeyboard(data.id,row.version,row.contest_entry) } } : {}) });
+        const content={text: description+'\n\nСтатус: '+reportStatus(row.status)+(row.review_note?'\n'+row.review_note:''),
+          ...(row.status === 'submitted' ? { reply_markup: { inline_keyboard:reviewKeyboard(data.id,row.version,row.contest_entry) } } : {}) };
+        const post=()=>send<{message_id:number}>('sendMessage',{...chat,...content,
+          ...(attached && data.sourceTopic!==undefined && !row.telegram_message ? { reply_parameters: {message_id:sourceMessage,allow_sending_without_reply:true} } : {}),
+        });
+        let published: {message_id:number}|undefined;
+        if(alreadyPublished) {
+          try {published=await send('editMessageText',{chat_id:settings.group_id,message_id:row.telegram_message,...content});}
+          catch(error) {
+            if(!(error instanceof TelegramError)||error.apiCode!==400) throw error;
+            const reason=error.description??'';
+            if(/message to edit not found/i.test(reason)) published=await post();
+            else if(!/message is not modified/i.test(reason)) throw error;
+          }
+        } else published=await post();
         if(published?.message_id) await db.query('UPDATE reports SET telegram_chat=$2,telegram_message=$3 WHERE id=$1',[data.id,settings.group_id,published.message_id]);
         deliveryResult='sent';
         if(config.BOT_TOKEN) {

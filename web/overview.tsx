@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, Banknote, ClipboardList, Landmark, TrendingUp, Wallet } from 'lucide-react';
 import { dt, rub, type Dashboard, type Deputy, type Report } from './api.js';
 import { BuildSummary, Chart, Empty, Metric, Modal, Panel, ReportList } from './ui.js';
+import { ProfitComparison } from './profit-comparison.js';
 
 type SelectReport = (report: Report) => void;
 
@@ -42,14 +43,7 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
           onOpen={total?()=>setDetail(key):undefined}/>;
       })}
     </div>
-    {data&&!personal&&<Panel title="Чистая прибыль" subtitle="По одобренным отчётам"
-      action={<button className="secondary" onClick={openAnalytics}>Таблица прибыли по дням <ArrowRight size={16}/></button>}>
-      <div className="profit-strip">
-        {[['Сегодня',data.points.at(-1)?.profit],['Вчера',data.points.at(-2)?.profit]].map(([label,amount])=><div key={label}>
-          <span>{label}</span><strong className={Number(amount)<0?'daily-loss':Number(amount)>0?'daily-gain':undefined}>{rub(amount??0)}</strong>
-        </div>)}
-      </div>
-    </Panel>}
+    {data&&!personal&&<ProfitComparison data={data} openAnalytics={openAnalytics}/>}
     {selected && <Modal title={selected.label} close={()=>setDetail(null)}>
       <div className="finance-total"><small>За всё время</small><strong>{rub(selected.value)}</strong><span>{selected.note}</span></div>
       <dl className="details finance-details">{selected.rows.map(([label,amount])=><div key={label}><dt>{label}</dt><dd>{rub(amount)}</dd></div>)}</dl>

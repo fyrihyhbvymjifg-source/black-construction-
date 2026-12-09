@@ -57,6 +57,7 @@ export function memberMenu(publicUrl:string,role:'owner'|'deputy'):Screen {
         : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
     reply_markup:{inline_keyboard:[
       [button('📊 Открыть кабинет')],
+      ...(owner ? [[button('📣 Рассылки','broadcasts')]] : []),
       [{text:'🏆 Конкурс команды',callback_data:'contest:menu'}],
       ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
       ...(owner ? [[{text:'📊 Кто запускал бота',callback_data:'activity:today'},button('Управление','operations')]] : []),

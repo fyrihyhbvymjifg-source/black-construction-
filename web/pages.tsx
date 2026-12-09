@@ -1,8 +1,10 @@
 import { DailyProfit, ReportAmounts, ReportInsights } from './report-insights.js';
+import { ProfitComparison } from './profit-comparison.js';
 import { DeputyRecords } from './overview.js';
 import { ActivityCalendar, Applications, Bonuses, CopyValue, DebtBoard, EvidenceGallery, Ranking, TransferHistory } from './workbench.js';
 import { ContestSettingsPanel } from './contest.js';
 import { ReportHistoryPanel } from './operations.js';
+import { TrainingAssignmentControl } from './training.js';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, Clock3, Settings2, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
@@ -115,7 +117,7 @@ function useResource<T>(path: string) {
   return {value,error,reload};
 }
 function ResourceState({ error }: {error:string}) { return error ? <Notice>{error}</Notice> : <p className="muted" role="status">Загрузка…</p>; }
-export function Team({ timezone, notify }: {timezone:string;notify:(message:string)=>void}) {
+export function Team({ timezone, notify, previewTraining }: {timezone:string;notify:(message:string)=>void;previewTraining:()=>void}) {
   const {value,error,reload} = useResource<Deputy[]>('/owner/team');
   const [deleting,setDeleting]=useState(false);
   const [editing,setEditing] = useState<string|null>(null);
@@ -123,9 +125,13 @@ export function Team({ timezone, notify }: {timezone:string;notify:(message:stri
   const [remove,setRemove] = useState<{table:string;id:number}|null>(null);
   const deputy = value?.find(item=>item.telegram_id===editing);
   const base = deputy && '/owner/team/'+deputy.telegram_id;
-  function edit(id: string) { setDeleting(false);setTab('profile');setRemove(null);setEditing(id); }
-  return <><Applications/><Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
-    action={<button className="primary" onClick={()=>edit('new')}>Добавить</button>}>
+  function edit(id: string) {
+    setDeleting(false);setTab('profile');setRemove(null);setEditing(id);
+    if(id!=='new') void reload().catch(error=>notify(error.message));
+  }
+  return <><Applications timezone={timezone} onAccepted={()=>void reload()}/><Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
+    action={<div className="broadcast-buttons"><button className="secondary" onClick={previewTraining}>Посмотреть обучение</button>
+      <button className="primary" onClick={()=>edit('new')}>Добавить</button></div>}>
     {!value && <ResourceState error={error}/>}
     {value?.length===0 && <Empty icon={Users} title="Заместителей пока нет" note="Добавьте сотрудника по его Telegram ID."/>}
     <div className="report-list">{value?.map((item,i)=><button className="list-row" key={item.telegram_id} onClick={()=>edit(item.telegram_id)}>
@@ -143,6 +149,9 @@ export function Team({ timezone, notify }: {timezone:string;notify:(message:stri
         <label>Норма в неделю<input name="norm" type="number" min="0" max="1000" required defaultValue={deputy?.weekly_norm ?? 5}/></label>
         {deputy&&<label className="checkbox"><input type="checkbox" name="blocked" defaultChecked={deputy.blocked}/> Заблокировать доступ</label>}
       </ActionForm>}
+      {tab==='profile'&&!remove&&deputy&&!deputy.blocked&&<TrainingAssignmentControl
+        key={deputy.telegram_id} deputy={deputy.telegram_id} initial={deputy.training??null} timezone={timezone}
+        onAssigned={()=>void reload().catch(error=>notify(error.message))}/>}
       {tab==='warning' && base && <ActionForm key="warning" label="Добавить предупреждение" submit={async form=>{
         await api(base+'/warning','POST',{reason:String(form.get('reason'))});await reload();setTab('profile');notify('Предупреждение добавлено');
       }}><label>Причина<textarea name="reason" required maxLength={500} rows={3}/></label></ActionForm>}
@@ -209,6 +218,7 @@ export function AnalyticsPage({data,days,setDays,select}: {data:Dashboard;days:n
   const personal=data.actor.role==='deputy';
   const revenue=Number(data.period.revenue), premium=Number(data.period.accrued), rent=Number(data.period.rent);
   return <>
+    {!personal&&<ProfitComparison data={data}/>}
     <Panel title={personal?'Моя статистика':'Результаты компании'} subtitle={`За последние ${days} дней · по одобренным отчётам`} action={<div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} aria-pressed={n===days} onClick={()=>setDays(n)}>{n} дн.</button>)}</div>}>
       <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-rent-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
       <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rent)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-rent-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>

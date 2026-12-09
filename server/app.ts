@@ -1,3 +1,4 @@
+import { registerBroadcasts } from './broadcasts.js';
 import { effectiveRates } from './rates.js';
 import { reportInsights, reportsCsv } from './report-insights.js';
 import { ensureTopics } from './topics.js';
@@ -5,7 +6,7 @@ import { contestBoard, contestSettingsSchema, defaultContestSettings, finalizeCo
 import { registerOperations } from './operations-api.js';
 import { perceptualHash, reportHistory } from './report-tools.js';
 import { balances, decideApplication, transfer, undoApproval } from './features.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import express, { type Request } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
@@ -139,6 +140,31 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.get('/contest', async (req,res) => {
     const contest = id.optional().parse(req.query.id);
     res.json(await contestBoard(pool!,res.locals.actor.id,contest));
+  });
+  api.post('/training/:id/view',async(req,res)=>{
+    const actor:Actor=res.locals.actor;
+    requireRole(actor,'deputy');
+    await pool!.query('UPDATE deputy_training SET viewed_at=now() WHERE deputy_id=$1 AND id=$2 AND completed_at IS NULL',
+      [actor.id,id.parse(req.params.id)]);
+    res.json({ok:true});
+  });
+  api.post('/training/:id/advance',async(req,res)=>{
+    const actor:Actor=res.locals.actor;
+    requireRole(actor,'deputy');
+    const assignment=id.parse(req.params.id);
+    const {step}=z.object({step:z.number().int().min(0).max(3)}).parse(req.body);
+    const result=await transaction(pool!,async db=>{
+      const current=(await db.query('SELECT * FROM deputy_training WHERE deputy_id=$1 AND id=$2 FOR UPDATE',
+        [actor.id,assignment])).rows[0];
+      if(!current) throw new Problem(404,'Назначение обучения больше недоступно.');
+      if(current.step>step) return current;
+      if(current.step!==step) throw new Problem(409,'Сначала пройдите предыдущий шаг.');
+      const updated=(await db.query(`UPDATE deputy_training SET step=step+1,viewed_at=now(),
+        completed_at=CASE WHEN step=3 THEN now() END WHERE id=$1 RETURNING *`,[assignment])).rows[0];
+      if(updated.completed_at) await audit(db,actor.id,'Обучение пройдено',{deputy:actor.id,training:assignment});
+      return updated;
+    });
+    res.json(result);
   });
   api.get('/review-queue',async(_req,res)=>{
     const actor:Actor=res.locals.actor;
@@ -345,6 +371,41 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   const owner = express.Router();
   api.use('/owner', owner);
   owner.use((_req, res, next) => { requireRole(res.locals.actor, 'owner'); next(); });
+  const broadcastUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024,files:1,fields:2,fieldSize:32768}});
+  registerBroadcasts(owner,pool,broadcastUpload.fields([{name:'photo',maxCount:1}]),screenshot,id=>storage!.download(id));
+  owner.get('/announcement',async(_req,res)=>res.json((await company(pool!)).announcement));
+  owner.put('/announcement',async(req,res)=>{
+    const data=z.object({title:text(70),body:text(800),tone:z.enum(['notice','important','contest']),
+      action:z.enum(['reports','contest','payments']).nullable(),expiresAt:z.iso.datetime({local:true}).nullable()}).parse(req.body);
+    const announcement=await change(res.locals.actor,async(db,actor)=>{
+      const {rows:[expiry]}=await db.query('SELECT $1::timestamp AT TIME ZONE timezone AS instant FROM company',[data.expiresAt]);
+      if(expiry.instant&&expiry.instant.getTime()<=Date.now()) throw new Problem(400,'Укажите время окончания в будущем.');
+      const saved={...data,expiresAt:expiry.instant,updatedAt:new Date()};
+      await db.query('UPDATE company SET announcement=$1',[saved]);
+      await audit(db,actor.id,'Объявление закреплено',{title:data.title});
+      return saved;
+    });
+    res.json(announcement);
+  });
+  owner.delete('/announcement',async(_req,res)=>{
+    await change(res.locals.actor,async(db,actor)=>{
+      if((await db.query('UPDATE company SET announcement=NULL WHERE announcement IS NOT NULL')).rowCount) {
+        await audit(db,actor.id,'Объявление снято',{});
+      }
+    });
+    res.json({ok:true});
+  });
+  owner.get('/profit/:day',async(req,res)=>{
+    const date=day.parse(req.params.day);
+    const page=z.coerce.number().int().min(0).max(100_000).default(0).parse(req.query.page);
+    const {rows}=await pool!.query(`SELECT r.id,r.kind,d.nickname,p.revenue::text,p.rent::text,p.amount::text AS premium,
+      (p.revenue-p.rent-p.amount)::text AS profit FROM reports r JOIN payouts p ON p.report_id=r.id
+      JOIN deputies d ON d.telegram_id=r.deputy_id CROSS JOIN company c WHERE r.status='approved'
+      AND r.approved_at>=($1::date::timestamp AT TIME ZONE c.timezone)
+      AND r.approved_at<(($1::date+1)::timestamp AT TIME ZONE c.timezone)
+      ORDER BY r.approved_at DESC,r.id LIMIT 21 OFFSET $2`,[date,page*20]);
+    res.json({rows:rows.slice(0,20),more:rows.length>20});
+  });
   const supportFields='id,author_id,author_name,description,screen,app_version,created_at,closed_at,transfer_id,screenshot IS NOT NULL AS has_screenshot';
   owner.get('/reports/deputies',async(_req,res)=>{
     res.json((await pool!.query('SELECT telegram_id,nickname FROM deputies ORDER BY lower(nickname),telegram_id')).rows);
@@ -409,7 +470,8 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     res.json({ok:true});
   });
   owner.get('/team', async (_req, res) => {
-    const data = await pool!.query(`SELECT d.*,count(r.id)::int AS approved,
+    const data = await pool!.query(`SELECT d.*, (SELECT to_jsonb(t) FROM deputy_training t WHERE t.deputy_id=d.telegram_id) AS training,
+      count(r.id)::int AS approved,
       count(r.id) FILTER(WHERE date_trunc('week',r.approved_at AT TIME ZONE c.timezone)=date_trunc('week',now() AT TIME ZONE c.timezone))::int AS week,
       (SELECT coalesce(jsonb_agg(w ORDER BY id DESC),'[]') FROM warnings w WHERE w.deputy_id=d.telegram_id) AS warnings,
       (SELECT coalesce(jsonb_agg(l ORDER BY starts_on DESC),'[]') FROM leaves l WHERE l.deputy_id=d.telegram_id) AS leaves
@@ -436,6 +498,24 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       await audit(db, actor.id, 'Данные заместителя обновлены', { deputy, ...data });
     });
     res.json({ ok: true });
+  });
+  owner.put('/team/:id/training',async(req,res)=>{
+    const deputy=telegramId.parse(req.params.id);
+    const {previous}=z.object({previous:id.nullable()}).parse(req.body);
+    const result=await transaction(pool!,async db=>{
+      if(!(await db.query('SELECT 1 FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL FOR UPDATE',[deputy])).rowCount) {
+        throw new Problem(404,'Действующий заместитель не найден.');
+      }
+      const current=(await db.query('SELECT * FROM deputy_training WHERE deputy_id=$1 FOR UPDATE',[deputy])).rows[0];
+      if(current && (!current.completed_at || current.id!==previous)) return current;
+      const assignment=randomUUID();
+      const saved=(await db.query(`INSERT INTO deputy_training(deputy_id,id) VALUES($1,$2)
+        ON CONFLICT(deputy_id) DO UPDATE SET id=excluded.id,step=0,assigned_at=now(),viewed_at=NULL,completed_at=NULL
+        RETURNING *`,[deputy,assignment])).rows[0];
+      await audit(db,res.locals.actor.id,'Обучение назначено',{deputy,training:assignment});
+      return saved;
+    });
+    res.json(result);
   });
   owner.post('/team/:id/:record', async (req, res) => {
     const deputy = telegramId.parse(req.params.id);

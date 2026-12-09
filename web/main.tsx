@@ -6,10 +6,11 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { createRoot } from 'react-dom/client';
 import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
 import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
-  Search, Send, Settings2, Trophy, Users, Wallet, X } from 'lucide-react';
-import { ApiError, api, botUrl, haptic, initData, labels, rub, telegram, type Dashboard, type Report, type Status } from './api.js';
+  GraduationCap, Megaphone, Search, Send, Settings2, Trophy, Users, Wallet, X } from 'lucide-react';
+import { ApiError, api, botUrl, haptic, initData, labels, rub, telegram, type Dashboard, type Report, type Status, type TrainingAssignment } from './api.js';
 import { AnimatePresence, Empty, Logo, Modal, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
 import { Overview } from './overview.js';
+import { AnnouncementCard } from './announcement.js';
 import { ScenicHero } from './scenic-hero.js';
 import './operations.css';
 import './contest.css';
@@ -26,6 +27,7 @@ const TakeDialog = lazy(() => import('./construction.js').then(module => ({defau
 const ContestPage = lazy(() => import('./contest.js').then(module => ({default:module.ContestPage})));
 const GlobalSearch = lazy(() => import('./operations.js').then(module => ({default:module.GlobalSearch})));
 const OperationsPage = lazy(() => import('./operations.js').then(module => ({default:module.OperationsPage})));
+const BroadcastCenter = lazy(() => import('./broadcasts.js').then(module => ({default:module.BroadcastCenter})));
 const ReviewQueue = lazy(() => import('./operations.js').then(module => ({default:module.ReviewQueue})));
 const TodayPage = lazy(() => import('./operations.js').then(module => ({default:module.TodayPage})));
 const DemoCabinet = lazy(() => import('./demo.js').then(module => ({default:module.DemoCabinet})));
@@ -33,6 +35,7 @@ const SupportForm = lazy(() => import('./support.js').then(module => ({default:m
 const SupportInbox = lazy(() => import('./support.js').then(module => ({default:module.SupportInbox})));
 const ProfilePage = lazy(() => import('./workbench.js').then(module => ({default:module.ProfilePage})));
 const TransferLookup = lazy(() => import('./workbench.js').then(module => ({default:module.TransferLookup})));
+const TrainingLesson = lazy(() => import('./training.js'));
 
 function Loading() {
   return <div className="page-loading" role="status"><span aria-hidden="true"/>Загружаем…</div>;
@@ -48,6 +51,7 @@ const links = [
   { id:'reports', label:'Отчёты', icon:ClipboardList, main:true },
   { id:'team', label:'Заместители', icon:Users, main:true, owner:true },
   { id:'payments', label:'Выплаты', icon:Wallet, main:true },
+  { id:'broadcasts', label:'Рассылки', icon:Megaphone, main:true, owner:true },
   { id:'profile', label:'Мой профиль', icon:Users, deputy:true },
   { id:'today', label:'Сегодня', icon:CalendarDays },
   { id:'analytics', label:'Аналитика', icon:BarChart3 },
@@ -161,6 +165,7 @@ function App() {
   const [report,setReport] = useState<Report>();
   const [editingReport,setEditingReport]=useState<Report>();
   const [taking,setTaking] = useState(false);
+  const [training,setTraining] = useState<TrainingAssignment|'preview'>();
   const [finder,setFinder]=useState(false);
   const [reportIssue,setReportIssue]=useState(false);
   const [transfer,setTransfer]=useState<{id:string;dispute?:boolean}|undefined>(()=>{
@@ -256,12 +261,19 @@ function App() {
 
   const owner = data?.actor.role !== 'deputy';
   const navigation = links.filter(link=>(owner ? !('deputy' in link) : !('owner' in link)) &&
+    (link.id!=='broadcasts'||Boolean(data)) &&
     (!('reviewer' in link) || Boolean(data?.actor.reviewer)));
   const tab = navigation.find(item=>item.id===page) ?? links[0];
   const title = data?.company.name ?? 'BLACK CONSTRUCTION';
   const review = data?.reviewCount ?? 0;
   const timezone = data?.company.timezone ?? 'Europe/Moscow';
   const reportAction = data?.active ? 'Продолжить отчёт' : 'Подать отчёт';
+  const assignedTraining=!owner&&!data?.profile?.training?.completed_at?data?.profile?.training:null;
+  function completeTraining(completed:TrainingAssignment) {
+    setData(current=>current?.profile?.training?.id===completed.id
+      ? {...current,profile:{...current.profile,training:completed}}:current);
+    void refresh();
+  }
   function openConstructionReport() {
     if (data?.active) setReport(data.active);
     else setTaking(true);
@@ -318,6 +330,9 @@ function App() {
               {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':reportAction} <ArrowRight size={16}/>
             </button>
             <button className="secondary hero-action" onClick={()=>go('today')}><CalendarDays size={17}/> Сегодня</button>
+            {assignedTraining&&<button className="secondary hero-action" onClick={()=>setTraining(assignedTraining)}>
+              <GraduationCap size={17}/> {assignedTraining.step>0?'Продолжить обучение':'Пройти обучение'}
+            </button>}
           </div> : <div className="hero-entry-actions"><a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>
             <a className="secondary hero-action" href="?demo=1">Посмотреть демо</a></div>}
         </div>{data&&<div className="hero-summary">
@@ -328,7 +343,9 @@ function App() {
           <button type="button" className="secondary" onClick={()=>void refresh()}>Повторить загрузку</button></div>}
         <motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:[.22,1,.36,1]}}>
           <Suspense fallback={<Loading/>}>
-          {tab.id==='overview' && data && <><Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>
+          {tab.id==='overview' && data && <>
+            {data.announcement&&<AnnouncementCard item={data.announcement} timezone={timezone} navigate={go}/>}
+            <Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>
             <div className="section-lead"><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
             <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} openAnalytics={()=>go('analytics')} take={openConstructionReport}/></>}
           {tab.id==='overview' && !data && <div className="public-sections">
@@ -357,10 +374,11 @@ function App() {
           {data && tab.id==='today' && <TodayPage data={data} navigate={go} openReport={openReportById} take={openConstructionReport}/>}
           {data?.actor.reviewer && tab.id==='reviewer' && <ReviewQueue timezone={timezone} select={setReport}/>}
           {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
-          {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify}/>}
+          {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify} previewTraining={()=>setTraining('preview')}/>}
           {data && owner && tab.id==='history' && <History timezone={timezone}/>}
           {data && owner && tab.id==='settings' && <SettingsPage refresh={refresh}/>}
           {data && owner && tab.id==='operations' && <OperationsPage data={data}/>}
+          {data && owner && tab.id==='broadcasts' && <BroadcastCenter timezone={timezone} refresh={()=>void refresh()}/>}
           {data && owner && tab.id==='support' && <SupportInbox timezone={timezone} initialTicket={initialParams.get('ticket')}/>}
           </Suspense>
         </motion.div>
@@ -371,6 +389,9 @@ function App() {
       <button onClick={()=>setDrawer(!drawer)} aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={20}/><span>Меню</span></button>
     </nav>
     <Suspense fallback={<Loading/>}>
+    {training&&data&&<TrainingLesson key={training==='preview'?training:training.id}
+      assignment={training==='preview'?undefined:training} rates={data.rates} close={()=>{setTraining(undefined);void refresh();}}
+      onComplete={completeTraining} onReport={training==='preview'?undefined:()=>{setTraining(undefined);openConstructionReport();}}/>}
     {report && data && (data.actor.role==='deputy' && ['active','revision'].includes(report.status)
       ? <TakeDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh}/>
       : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} edit={()=>{setEditingReport(report);setReport(undefined);}} openReport={openReportById} openTransfer={id=>{setReport(undefined);setTransfer({id});}} next={async()=>{

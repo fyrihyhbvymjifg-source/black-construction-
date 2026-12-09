@@ -360,17 +360,19 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
       [scope,filter,page*20,search,kind,month,settings.timezone,queue,unpaid,deputy]),
     db.query(reportSelect + " WHERE r.deputy_id=$1 AND r.status='active'", [scope]),
     db.query("SELECT count(*)::int AS count FROM reports WHERE status='submitted' AND ($1::text IS NULL OR deputy_id=$1)", [scope]),
-    db.query(`SELECT d.*, (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id
+    db.query(`SELECT d.*, to_jsonb(t) AS training, (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id
       AND date_trunc('week',r.approved_at AT TIME ZONE $2)=date_trunc('week',now() AT TIME ZONE $2)) AS week,
       (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id AND r.status='approved'
         AND r.approved_at>=d.trial_since AND (r.approved_at AT TIME ZONE $2)::date<=d.trial_until) AS trial_done,
       (SELECT coalesce(jsonb_agg(w ORDER BY id DESC),'[]') FROM warnings w WHERE w.deputy_id=d.telegram_id) AS warnings,
       (SELECT coalesce(jsonb_agg(l ORDER BY starts_on DESC),'[]') FROM leaves l WHERE l.deputy_id=d.telegram_id) AS leaves
-      FROM deputies d WHERE telegram_id=$1`, [scope, settings.timezone]),
+      FROM deputies d LEFT JOIN deputy_training t ON t.deputy_id=d.telegram_id WHERE d.telegram_id=$1`, [scope, settings.timezone]),
     db.query(reportSelect + ' WHERE p.report_id IS NOT NULL AND ($1::text IS NULL OR r.deputy_id=$1) ORDER BY p.accrued_at DESC,r.id LIMIT 21 OFFSET $2', [scope, page * 20]),
   ]);
   const {high_revenue,medium_revenue,high_accrued,medium_accrued,...totals}=total.rows[0];
   return { actor, company: { name: settings.name, timezone: settings.timezone }, rates:await effectiveRates(db), total:totals, period: period.rows[0],
+    announcement:settings.announcement && (!settings.announcement.expiresAt || Date.parse(settings.announcement.expiresAt)>Date.now())
+      ?settings.announcement:null,
     rateBreakdown:{high_revenue,medium_revenue,high_accrued,medium_accrued},
     points: points.rows, reports: reportPage.rows.slice(0,20), more: reportPage.rows.length > 20, active: active.rows[0] ?? null,
     reviewCount: reviewCount.rows[0].count, profile: profile.rows[0] ?? null, payments: paymentPage.rows.slice(0,20),

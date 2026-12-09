@@ -31,6 +31,108 @@ async function fits(page: Page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth));
 }
 
+test('Назначенное после принятия обучение сохраняет прогресс и исчезает после прохождения',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  await app.pool.query('INSERT INTO applications(id,telegram_id,nickname,experience,availability) VALUES($1,$2,$3,$4,$5)',
+    [randomUUID(),String(deputy),'Lesson_Applicant','Средние стройки','Вечером']);
+  const admin=await browser.newContext({viewport:{width:1250,height:850}});
+  const {page:ownerPage}=await open(admin,app.url+'?view=team',owner);
+  await ownerPage.getByRole('button',{name:/Lesson_Applicant.*Рассмотреть/}).click();
+  await ownerPage.getByRole('button',{name:'Сохранить решение'}).click();
+  const accepted=ownerPage.getByRole('dialog',{name:'Заявка принята · Lesson_Applicant'});
+  await accepted.getByRole('button',{name:'Назначить обучение',exact:true}).click();
+  await accepted.getByText('Назначено · ожидает прохождения').waitFor();
+  await accepted.getByRole('button',{name:'Закрыть'}).click();
+
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(mobile,app.url,deputy);
+  const lesson=page.getByRole('dialog',{name:'Обучение отчётам'});
+  await page.getByRole('button',{name:'Пройти обучение',exact:true}).click();
+  await lesson.getByRole('button',{name:'К скриншотам'}).click();
+  await lesson.getByRole('heading',{name:'Добавь скриншоты'}).waitFor();
+  await page.reload();
+  await page.getByRole('button',{name:'Продолжить обучение',exact:true}).click();
+  await lesson.getByRole('button',{name:'Проверить кадры'}).click();
+  await lesson.getByRole('heading',{name:'Исправь второй кадр'}).waitFor();
+  assert.ok(await lesson.getByRole('button',{name:'Проверить подпись'}).isDisabled());
+  await lesson.getByRole('button',{name:'Заменить второй кадр'}).click();
+  assert.equal(await lesson.getByRole('img').count(),2);
+  await lesson.getByRole('button',{name:'Проверить подпись'}).click();
+  await lesson.getByRole('button',{name:'Завершить обучение'}).click();
+  await lesson.getByRole('heading',{name:'Обучение пройдено'}).waitFor();
+  await lesson.getByRole('button',{name:'В меню'}).click();
+  await page.reload();
+  await page.getByRole('button',{name:'Подать отчёт',exact:true}).first().waitFor();
+  assert.equal(await page.getByRole('button',{name:/Пройти обучение|Продолжить обучение/}).count(),0);
+  await fits(page);
+  assert.deepEqual(errors,[]);
+
+  await ownerPage.getByRole('button',{name:/Lesson_Applicant.*Неделя/}).click();
+  const profile=ownerPage.getByRole('dialog',{name:'Lesson_Applicant'});
+  await profile.getByRole('button',{name:'Назначить повторно'}).click();
+  await profile.getByText('Назначено · ожидает прохождения').waitFor();
+});
+
+test('Отдельное меню рассылок и закреплённое объявление работают с телефона',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Mobile_Builder',weeklyNorm:2})).status,200);
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page,errors}=await open(mobile,app.url,owner);
+  await page.getByRole('button',{name:'Меню',exact:true}).click();
+  await page.getByRole('navigation',{name:'Главное меню'}).getByRole('button',{name:'Рассылки',exact:true}).click();
+  await page.getByLabel('Шаблон сообщения').selectOption({label:'Нужен заместитель'});
+  const message=page.getByRole('textbox',{name:'Сообщение',exact:true});
+  assert.match(await message.inputValue(),/Кто сможет взять стройку/);
+  await message.fill('Нужен заместитель на вечер');
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.getByRole('button',{name:/Нужен заместитель на вечер.*Черновик/}).waitFor();
+  await page.getByRole('button',{name:'Запустить рассылку'}).click();
+  await page.getByRole('button',{name:'Подтвердить',exact:true}).click();
+  await page.getByRole('heading',{name:'Ответы и доставка'}).waitFor();
+  await page.getByText('Mobile_Builder',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Объявление',exact:true}).click();
+  await page.getByLabel('Заголовок', {exact:true}).fill('Проверка скриншотов');
+  await page.getByLabel('Текст объявления').fill('Добавьте /time на оба кадра.');
+  await page.getByLabel('Оформление').selectOption('important');
+  await page.getByLabel('Кнопка в объявлении').selectOption('reports');
+  await page.getByRole('button',{name:'Закрепить объявление'}).click();
+  await page.getByText('Сейчас закреплено',{exact:true}).waitFor();
+
+  const deputyContext=await browser.newContext({...devices['iPhone 13']});
+  const deputyPage=(await open(deputyContext,app.url,deputy)).page;
+  const pinned=deputyPage.getByRole('article',{name:'Закреплённое объявление'});
+  await pinned.getByRole('heading',{name:'Проверка скриншотов'}).waitFor();
+  await pinned.getByRole('button',{name:'Открыть отчёты'}).click();
+  await deputyPage.getByRole('heading',{name:'Журнал отчётов'}).waitFor();
+  assert.equal(await deputyPage.getByRole('button',{name:'Рассылки',exact:true}).count(),0);
+  await page.getByRole('button',{name:'Снять объявление'}).click();
+  await page.getByText('Объявление ещё не закреплено').waitFor();
+  await deputyPage.goto(app.url);
+  await deputyPage.getByRole('heading',{name:'Мои показатели'}).waitFor();
+  assert.equal(await pinned.count(),0);
+  await fits(page);
+  assert.deepEqual(errors,[]);
+});
+
+test('Сравнение прибыли показывает расчёт по выбранной стройке',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Compare_Builder',weeklyNorm:2})).status,200);
+  const report=await app.call('/reports/complete',deputy,'POST',await form({
+    requestId:randomUUID(),kind:'medium',account:'BANK-123',cooldown:'18:30',
+  },{start:'#4986bd',end:'#922b74'}));
+  assert.equal(report.status,200);
+  const {id}=await report.json();
+  assert.equal((await app.call('/reports/'+id+'/review',owner,'POST',{version:1,decision:'approved'})).status,200);
+  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const {page}=await open(mobile,app.url,owner);
+  await page.getByText('Разница с вчерашним днём').waitFor();
+  await page.getByRole('button',{name:/Сегодня.*Одобрено строек · 1/}).click();
+  const day=page.getByRole('dialog',{name:'Прибыль · сегодня'});
+  await day.getByText('Средняя · Compare_Builder').click();
+  await day.getByText('Премия',{exact:true}).waitFor();
+  await fits(page);
+});
+
 test('Сообщение о проблеме с телефона открывается в кабинете владельца',async t=>{
   const {app,browser}=await setupBrowser(t);
   assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Issue_Builder',weeklyNorm:5})).status,200);

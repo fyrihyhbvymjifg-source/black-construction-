@@ -1,3 +1,4 @@
+import { Broadcasts } from './broadcasts.js';
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BookOpen, CalendarDays, ClipboardList, Clock3, Eye, Search, Settings2, Trophy, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, labels, rub, type Dashboard, type Report, type Status } from './api.js';
@@ -265,7 +266,7 @@ function FinanceTools() {
   </>;
 }
 
-const tabs=[{id:'activity',label:'Активность',icon:Users},{id:'delivery',label:'Сообщения',icon:Bell},
+const tabs=[{id:'activity',label:'Активность',icon:Users},{id:'delivery',label:'Сообщения',icon:Bell},{id:'broadcasts',label:'Рассылки',icon:Bell},
   {id:'people',label:'Команда',icon:BookOpen},{id:'finance',label:'Финансы',icon:Wallet},{id:'settings',label:'Настройки',icon:Settings2}] as const;
 export function OperationsPage({data}:{data:Dashboard}) {
   const [tab,setTab]=useState<typeof tabs[number]['id']>('activity');
@@ -274,6 +275,7 @@ export function OperationsPage({data}:{data:Dashboard}) {
       className={tab===item.id?'secondary current':'secondary'} aria-pressed={tab===item.id} onClick={()=>setTab(item.id)}><item.icon size={16}/>{item.label}</button>)}</nav>
     {tab==='activity'&&<ActivityPanel timezone={data.company.timezone}/>}
     {tab==='delivery'&&<DeliveryPanel timezone={data.company.timezone}/>}
+    {tab==='broadcasts'&&<Broadcasts timezone={data.company.timezone}/>}
     {tab==='people'&&<PeoplePanel timezone={data.company.timezone}/>}
     {tab==='finance'&&<FinanceTools/>}
     {tab==='settings'&&<OpsSettings/>}

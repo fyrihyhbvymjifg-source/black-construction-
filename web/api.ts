@@ -12,7 +12,9 @@ export type Report = {
 };
 export type Warning = { id: number; reason: string; created_at: string };
 export type Leave = { id: number; starts_on: string; ends_on: string; note: string };
+export type TrainingAssignment = {id:string;step:number;assigned_at:string;viewed_at:string|null;completed_at:string|null};
 export type Deputy = {
+  training?:TrainingAssignment|null;
   account: string; remind_cooldown: boolean;
   availability?:string;
   trial_until?:string;trial_goal?:number;trial_done?:number;
@@ -21,6 +23,8 @@ export type Deputy = {
 };
 export type TransferContext = {id:string;amount:string;account:string;created_at:string;has_proof:boolean};
 export type Transfer = TransferContext & {nickname:string;dispute_id:string|null;dispute_closed_at:string|null};
+export type AnnouncementAction='reports'|'contest'|'payments';
+export type Announcement={title:string;body:string;tone:'notice'|'important'|'contest';action:AnnouncementAction|null;expiresAt:string|null;updatedAt:string};
 export type ContestSettings = {
   title:string; intro:string; days:number; budget:number; prizes:[number,number,number];
 };
@@ -31,6 +35,7 @@ export type Settings = {
   payments_topic: number | null; stats_topic: number | null; stats_hour: number;
 };
 export type Dashboard = {
+  announcement?:Announcement|null;
   actor: { id: string; name: string; role: 'owner' | 'deputy'; reviewer?:boolean };
   company: { name: string; timezone: string };
   rates: Record<Kind, { label: string; revenue: number; rent: number; premium: number }>;
@@ -96,6 +101,11 @@ export function uploadEvidence(stage:'start'|'end',key:string,file:File,progress
 }
 const amount = new Intl.NumberFormat('ru-RU');
 export const rub = (value: string | number) => amount.format(Number(value)) + ' ₽';
+export function localDateTime(value:string|null|undefined,timezone:string) {
+  return value?new Intl.DateTimeFormat('sv-SE',{
+    timeZone:timezone,dateStyle:'short',timeStyle:'short',hourCycle:'h23',
+  }).format(new Date(value)).replace(' ','T'):'';
+}
 export const kindLabels: Record<Kind,string> = { high: 'Высокая', medium: 'Средняя' };
 export const labels: Record<Status,string> = { active: 'В работе', submitted: 'На проверке', revision: 'Доработка', approved: 'Одобрен', rejected: 'Отклонён' };
 export function dt(value: string, timezone?: string) {
