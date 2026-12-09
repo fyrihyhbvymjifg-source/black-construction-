@@ -9,6 +9,9 @@ ALTER TABLE deputies ADD COLUMN IF NOT EXISTS brigade text NOT NULL DEFAULT '';
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS owner_note text NOT NULL DEFAULT '';
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS answers jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS decision_at timestamptz;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS review_after timestamptz;
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS quoted_rates jsonb;
+CREATE INDEX IF NOT EXISTS audit_report_events ON audit ((detail->>'report'),id DESC) WHERE detail ? 'report';
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivery_result text;
 ALTER TABLE evidence ADD COLUMN IF NOT EXISTS visual_hash bit(192);
 CREATE TABLE IF NOT EXISTS report_revisions (

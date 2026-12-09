@@ -44,7 +44,7 @@ function ActivityPanel({timezone}:{timezone:string}) {
   </Panel>;
 }
 
-const deliveryTitles:Record<string,string>={review_alert:'Новый отчёт',report_overdue:'Напоминание об отчёте',
+const deliveryTitles:Record<string,string>={report:'Карточка отчёта в группе',review_alert:'Новый отчёт',report_overdue:'Напоминание об отчёте',
   support_request:'Новое обращение',
   decision:'Решение по отчёту',team_notice:'Личная сводка или норма',payout:'Выплата',transfer:'Перевод',
   personal:'Личное сообщение',stats:'Сводка компании',contest_started:'Старт конкурса',contest_deadline:'Финиш конкурса',contest_results:'Итоги конкурса'};
@@ -365,6 +365,7 @@ export function GlobalSearch({close,select}:{close:()=>void;select:(kind:'report
 }
 
 type History = {
+  decisions:{id:string;action:string;created_at:string;note:string|null;reviewer:string;version:string|null}[];
   revisions:{version:number;created_at:string;changed:string[];photos:string[];fields:Record<string,unknown>}[];
   notes:{version:number;stage:'start'|'end';note:string}[];
   similar:{stage:'start'|'end';report_id:string;other_stage:string;distance:number}[];
@@ -379,6 +380,12 @@ export function ReportHistoryPanel({report,timezone,open}:{report:Report;timezon
       <div className="ops-rows">{value.similar.map(match=><div key={match.stage+match.report_id+match.other_stage}>
         {labels[match.stage]} · #{match.report_id.slice(0,8)} · {labels[match.other_stage]} {open&&<button className="text-button" onClick={()=>open(match.report_id)}>Открыть</button>}
       </div>)}</div>
+    </details>}
+    {!!value?.decisions?.length&&<details className="history-item"><summary>Журнал решений ({value.decisions.length})</summary>
+      <div className="ops-rows">{value.decisions.map(item=><article key={item.id}>
+        <strong>{item.action}</strong><p>{item.reviewer} · {dt(item.created_at,timezone)}{item.version?' · версия '+item.version:''}</p>
+        {item.note&&<p>{item.note}</p>}
+      </article>)}</div>
     </details>}
     {!!value?.revisions.length&&<details className="history-item"><summary>История версий ({value.revisions.length})</summary>
       <div className="ops-rows">{value.revisions.map(revision=><article key={revision.version}>

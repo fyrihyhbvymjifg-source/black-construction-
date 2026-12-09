@@ -27,7 +27,7 @@ export async function saveReportRevision(db:PoolClient,id:string) {
 }
 
 export async function reportHistory(db:Pool,id:string,showSimilar:boolean) {
-  const [versions,notes,similar]=await Promise.all([
+  const [versions,notes,similar,decisions]=await Promise.all([
     db.query('SELECT version,fields,evidence,created_at FROM report_revisions WHERE report_id=$1 ORDER BY version',[id]),
     db.query('SELECT version,stage,note FROM report_photo_notes WHERE report_id=$1 ORDER BY version DESC,stage',[id]),
     showSimilar ? db.query(`WITH recent AS (
@@ -40,6 +40,12 @@ export async function reportHistory(db:Pool,id:string,showSimilar:boolean) {
       AND bit_count(e.visual_hash) BETWEEN 8 AND 184 AND bit_count(b.visual_hash) BETWEEN 8 AND 184
       AND bit_count(e.visual_hash # b.visual_hash)<=18
     ORDER BY distance LIMIT 12`,[id]) : Promise.resolve({rows:[]}),
+    db.query(`SELECT a.id,a.action,a.created_at,a.detail->>'note' AS note,a.detail->>'version' AS version,
+      CASE WHEN a.detail->>'reviewerRole'='owner' THEN 'Владелец' ELSE coalesce(d.nickname,'Владелец') END AS reviewer
+      FROM audit a LEFT JOIN deputies d ON d.telegram_id=a.actor
+      WHERE a.detail ? 'report' AND a.detail->>'report'=$1
+        AND a.action IN ('Отчёт одобрен','Отчёт отклонён','Отчёт на доработке','Одобрение отменено','Отчёт отложен')
+      ORDER BY a.id DESC LIMIT 50`,[id]),
   ]);
   const revisions=versions.rows.map((row,index)=>{
     const prior=versions.rows[index-1];
@@ -47,5 +53,5 @@ export async function reportHistory(db:Pool,id:string,showSimilar:boolean) {
       changed:prior?Object.keys(row.fields).filter(key=>row.fields[key]!==prior.fields[key]):[],
       photos:prior?['start','end'].filter(stage=>row.evidence[stage]!==prior.evidence[stage]):[]};
   });
-  return {revisions,notes:notes.rows,similar:similar.rows};
+  return {revisions,notes:notes.rows,similar:similar.rows,decisions:decisions.rows};
 }

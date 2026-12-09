@@ -90,6 +90,7 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
   const [storage,setStorage]=useState<'loading'|'ready'|'saving'|'saved'|'unavailable'>('loading');
   const [online,setOnline]=useState(navigator.onLine);
   const [sending,setSending]=useState(false);
+  const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [fileError,setFileError]=useState('');
   const closing=useRef(false);
   const controller=useRef<AbortController|null>(null);
@@ -183,6 +184,15 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
         storage==='saved'?'Черновик сохранён на устройстве':storage==='saving'?'Сохраняем на устройстве…':'Черновик сохраняется на устройстве'}</span>
       {!online&&<strong>Нет сети</strong>}
     </div>
+    {storage==='saved'&&!sending&&<div className="draft-controls">
+      {confirmDiscard?<><p>Удалить локальный черновик этого отчёта?</p>
+        <button type="button" className="secondary" onClick={async()=>{
+          try {await finishDraft(draftKey,draft.requestId);close();}
+          catch {setStorage('unavailable');}
+        }}>Да, удалить</button>
+        <button type="button" className="text-button" onClick={()=>setConfirmDiscard(false)}>Оставить черновик</button></>
+        :<button type="button" className="text-button" onClick={()=>setConfirmDiscard(true)}>Удалить черновик</button>}
+    </div>}
     {step===1 && <>
       {report?.review_note && <Notice>{report.review_note}</Notice>}
       {report?.status==='revision'&&<RevisionFeedback id={report.id} version={report.version}/>}
@@ -197,6 +207,7 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
           <Crane/><strong>{kindLabels[item]} стройка</strong><span>Доход: {rub(data.rates[item].revenue)}</span><span>Премия: {rub(data.rates[item].premium)}</span>
         </button>)}
       </div>
+      {report&&kind!==report.kind&&<p className="construction-hint">Премия изменится с {rub(report.quoted_rates?.premium??data.rates[report.kind].premium)} до {rub(data.rates[kind].premium)}.</p>}
       <button type="button" className="construction-primary" onClick={()=>changeStep(2)}>Далее <ArrowRight size={22}/></button>
     </>}
     {step===2 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
@@ -213,11 +224,16 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       changeStep(4);
     }}>
       <p className="construction-hint">Добавьте оба скриншота. Они сохранятся на устройстве вместе с черновиком.</p>
+      <p className="muted" role="status">Прикреплено {Number(Boolean(first||report))+Number(Boolean(second||report?.has_end))} из 2</p>
       {fileError&&<Notice>{fileError}</Notice>}
       <div className="construction-pickers">
         <ScreenshotPicker existing={!!report} number={1} file={first} choose={file=>chooseFile('start',file)}/>
         <ScreenshotPicker existing={!!report?.has_end} number={2} file={second} choose={file=>chooseFile('end',file)}/>
       </div>
+      {first&&second&&<button type="button" className="secondary" onClick={()=>{
+        setProgress({});
+        void update({photos:{start:{file:second,key:crypto.randomUUID()},end:{file:first,key:crypto.randomUUID()}}});
+      }}>Поменять скриншоты местами</button>}
     </ActionForm>}
     {step===4 && <ActionForm valueClass="construction-primary" label="Далее" submit={async form=>{
       const entered = String(form.get('cooldown')).trim().replace(/^(\d):/,'0$1:');

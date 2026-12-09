@@ -127,7 +127,7 @@ export function StatusChip({ report }: { report: Report }) { return <span classN
 export function ReportList({ reports, timezone, select }: { reports: Report[]; timezone?: string; select: (report: Report) => void }) {
   if (!reports.length) return <Empty title="Отчётов пока нет" note="Здесь появятся отчёты по стройкам." />;
   return <div className="report-list">{reports.map(report => <button className="list-row" key={report.id} onClick={() => select(report)}>
-    <span className="metric-icon gold"><FileText size={17}/></span><span className="row-label"><strong>{kindLabels[report.kind]} · {report.nickname}</strong><small>{dt(report.ended_at ?? report.started_at,timezone)}</small></span><StatusChip report={report}/><ArrowUpRight size={16} className="muted"/>
+    <span className="metric-icon gold"><FileText size={17}/></span><span className="row-label"><strong>{kindLabels[report.kind]} · {report.nickname}</strong><small>{dt(report.ended_at ?? report.started_at,timezone)}{report.status==='submitted'&&report.submitted_at&&' · '+Math.max(0,Math.floor((Date.now()-Date.parse(report.submitted_at))/3600000))+' ч в очереди'}</small></span><StatusChip report={report}/><ArrowUpRight size={16} className="muted"/>
   </button>)}</div>;
 }
 export function Modal({ title, children, close, fullscreen=false }: { title: string; children: ReactNode; close: () => void; fullscreen?:boolean }) {

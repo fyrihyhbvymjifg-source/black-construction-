@@ -61,11 +61,11 @@ export function memberMenu(publicUrl:string,role:'owner'|'deputy'):Screen {
       ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
       ...(owner ? [[{text:'📊 Кто запускал бота',callback_data:'activity:today'},button('Управление','operations')]] : []),
       [{text:'❓ Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
-      ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:new'},button('💳 Мой счёт','profile')]]),
+      ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:resume'},button('💳 Мой счёт','profile')]]),
       owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
         : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
       owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
-        : [button('📋 Мои отчёты','reports')],
+        : [{text:'📋 Мои отчёты',callback_data:'desk:reports:all:0'},button('Все отчёты','reports')],
     ]},
   };
 }

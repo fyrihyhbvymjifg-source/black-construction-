@@ -173,7 +173,7 @@ async function scheduleReports(db:PoolClient,owner:string,now:Date,hours:number,
   await db.query(`INSERT INTO outbox(event_key,kind,data)
     SELECT 'overdue:'||id||':'||status||':'||version,'report_overdue',
       jsonb_build_object('id',id,'version',version,'status',status,'deputy',CASE WHEN status='submitted' THEN $1 ELSE deputy_id END)
-    FROM reports WHERE status=$2 AND
+    FROM reports WHERE status=$2 AND (review_after IS NULL OR status='revision') AND
       (CASE WHEN status='revision' THEN coalesce(decision_at,submitted_at) ELSE submitted_at END) <= $3::timestamptz-$4*interval '1 hour'
     ON CONFLICT DO NOTHING`,[owner,status,now,hours]);
 }

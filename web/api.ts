@@ -2,6 +2,7 @@ export type Kind = 'high' | 'medium';
 export type Status = 'active' | 'submitted' | 'revision' | 'approved' | 'rejected';
 export type Totals = { total: number; high: number; medium: number; revenue: string; rent: string; profit: string; accrued: string; paid: string };
 export type Report = {
+  quoted_rates?:{kind:Kind;premium:number;revenue:number;rent:number}|null; review_after?:string|null; submitted_at?:string|null;
   id: string; kind: Kind; status: Status; nickname: string; deputy_id: string; started_at: string; ended_at: string | null;
   rent?:string; revenue?:string;
   telegram_chat?: string; telegram_message?: number; source_chat?: string; source_message?: number; paid_amount?: string;
@@ -33,7 +34,7 @@ export type Dashboard = {
   actor: { id: string; name: string; role: 'owner' | 'deputy'; reviewer?:boolean };
   company: { name: string; timezone: string };
   rates: Record<Kind, { label: string; revenue: number; rent: number; premium: number }>;
-  total: Totals; period: Totals; points: { day: string; value: string; profit: string; premium: string }[];
+  total: Totals; period: Totals; points: { day: string; value: string; profit: string; premium: string; rent?:string; count?:number }[];
   rateBreakdown?:{high_revenue:string;medium_revenue:string;high_accrued:string;medium_accrued:string};
   active: Report | null; profile: Deputy | null; reports: Report[]; more: boolean; payments: Report[];
   morePayments: boolean; reviewCount: number; serverTime: string;

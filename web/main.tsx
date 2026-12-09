@@ -1,3 +1,4 @@
+import { useLoad } from './resources.js';
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/roboto-condensed';
 import './style.css';
@@ -100,6 +101,13 @@ function Shortcuts({data,navigate,openConstruction}:{data:Dashboard;navigate:(pa
   </div>;
 }
 
+function ReportDeputyFilter({selected,change}:{selected:string;change:(id:string)=>void}) {
+  const {value}=useLoad<{telegram_id:string;nickname:string}[]>('/owner/reports/deputies');
+  return <label>Заместитель <select value={selected} onChange={event=>change(event.target.value)}>
+    <option value="">Вся команда</option>{value?.map(person=><option key={person.telegram_id} value={person.telegram_id}>{person.nickname}</option>)}
+  </select></label>;
+}
+
 function App() {
   const [page,setPage] = useState<Page>(()=>initialView==='review'?'reports':links.find(link=>link.id===initialView)?.id ?? 'overview');
   const [data,setData] = useState<Dashboard>();
@@ -164,7 +172,11 @@ function App() {
   const [linkedReport,setLinkedReport] = useState(initialParams.get('report'));
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter+'&search='+encodeURIComponent(searchQuery)+'&kind='+kind;
+  const [archiveMonth,setArchiveMonth]=useState('');
+  const [deferred,setDeferred]=useState(false);
+  const [unpaid,setUnpaid]=useState(false);
+  const [reportDeputy,setReportDeputy]=useState('');
+  const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter+'&search='+encodeURIComponent(searchQuery)+'&kind='+kind+'&queue='+(deferred?'deferred':'ready')+'&unpaid='+(unpaid?'1':'0')+(archiveMonth?'&month='+archiveMonth:'')+(reportDeputy?'&deputy='+reportDeputy:'');
   const dashboardRequest = useRef<AbortController|null>(null);
 
   const notify = useCallback((message:string) => {
@@ -255,6 +267,7 @@ function App() {
     else setTaking(true);
   }
   function go(next:Page, initial:Status|'all'='all') {
+    setArchiveMonth('');setDeferred(false);setUnpaid(false);setReportDeputy('');
     setLinkedReport(null);
     setSearch('');setSearchQuery('');setKind('all');setReportPage(0);setFilter(initial);setPage(next);setDrawer(false);
     window.scrollTo({top:0});
@@ -317,7 +330,7 @@ function App() {
           <Suspense fallback={<Loading/>}>
           {tab.id==='overview' && data && <><Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>
             <div className="section-lead"><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
-            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} take={openConstructionReport}/></>}
+            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} openAnalytics={()=>go('analytics')} take={openConstructionReport}/></>}
           {tab.id==='overview' && !data && <div className="public-sections">
             {publicSections.map(({id,title,note,icon:Icon})=><button className="card section-card" key={id} onClick={()=>go(id)}>
               <span className="section-card-top"><span className="metric-icon"><Icon size={20}/></span><ArrowUpRight size={19}/></span>
@@ -327,8 +340,14 @@ function App() {
           {tab.id!=='overview' && !data && <Panel title="Кабинет компании"><Empty icon={LockKeyhole} title="Требуется вход через Telegram" note="Откройте Mini App кнопкой в боте."/>
             <a className="primary inline-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram</a></Panel>}
           {data && tab.id==='reports' && <Panel title="Журнал отчётов" subtitle={owner?'Проверка и история строительных работ':'Отчёты и текущие стройки'} action={!owner ? <button className="primary" onClick={openConstructionReport}>{reportAction}</button> : undefined}>
-            <div className="report-tools"><label className="search-field">Поиск по нику или ID<input type="search" value={search} maxLength={64} placeholder="Найти отчёт…" onChange={event=>setSearch(event.target.value)}/></label><div className="segments kind-filter" aria-label="Тип стройки">{[['all','Все стройки'],['high','Высокие'],['medium','Средние']].map(([value,label])=><button key={value} aria-pressed={kind===value} className={kind===value?'current':''} onClick={()=>{setKind(value);setReportPage(0);}}>{label}</button>)}</div></div><div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setReportPage(0);}}><option value="all">Все статусы</option>
+            <div className="report-tools"><label className="search-field">Поиск по нику или ID<input type="search" value={search} maxLength={64} placeholder="Найти отчёт…" onChange={event=>setSearch(event.target.value)}/></label><div className="segments kind-filter" aria-label="Тип стройки">{[['all','Все стройки'],['high','Высокие'],['medium','Средние']].map(([value,label])=><button key={value} aria-pressed={kind===value} className={kind===value?'current':''} onClick={()=>{setKind(value);setReportPage(0);}}>{label}</button>)}</div></div><div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setDeferred(false);setReportPage(0);}}><option value="all">Все статусы</option>
               {Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label></div>
+            <div className="report-entry-filters">
+              {owner&&<ReportDeputyFilter selected={reportDeputy} change={id=>{setReportDeputy(id);setReportPage(0);}}/>}
+              <label>Месяц архива <input type="month" value={archiveMonth} onChange={event=>{setArchiveMonth(event.target.value);setReportPage(0);}}/></label>
+              <label className="checkbox"><input type="checkbox" checked={unpaid} onChange={event=>{setUnpaid(event.target.checked);if(event.target.checked)setDeferred(false);setReportPage(0);}}/> Остаток к выплате</label>
+              {owner&&<label className="checkbox"><input type="checkbox" checked={deferred} onChange={event=>{setDeferred(event.target.checked);if(event.target.checked){setFilter('submitted');setUnpaid(false);}setReportPage(0);}}/> Отложенные отчёты</label>}
+            </div>
             <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
             <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
           </Panel>}
@@ -354,7 +373,7 @@ function App() {
     <Suspense fallback={<Loading/>}>
     {report && data && (data.actor.role==='deputy' && ['active','revision'].includes(report.status)
       ? <TakeDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh}/>
-      : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} edit={()=>{setEditingReport(report);setReport(undefined);}} openReport={openReportById} next={async()=>{
+      : <ReportDialog key={report.id} report={report} data={data} close={()=>setReport(undefined)} refresh={refresh} edit={()=>{setEditingReport(report);setReport(undefined);}} openReport={openReportById} openTransfer={id=>{setReport(undefined);setTransfer({id});}} next={async()=>{
         const queue=owner?(await api<Dashboard>('/dashboard?filter=submitted')).reports:await api<Report[]>('/review-queue');
         setReport(queue[0]);if(!queue.length)notify('Все отчёты проверены');
       }}/>)}

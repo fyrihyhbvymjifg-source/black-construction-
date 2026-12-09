@@ -37,7 +37,7 @@ export async function undoApproval(db:PoolClient,actor:Actor,id:string,version:n
   const payout=(await db.query('SELECT * FROM payouts WHERE report_id=$1 FOR UPDATE',[id])).rows[0];
   if(!payout || Number(payout.paid_amount)>0) throw new Problem(409,'По отчёту уже был перевод. Отменить одобрение нельзя.');
   await db.query('DELETE FROM payouts WHERE report_id=$1',[id]);
-  await db.query("UPDATE reports SET status='submitted',approved_at=NULL,review_note=$2,version=version+1,contest_verified=false WHERE id=$1",[id,note]);
+  await db.query("UPDATE reports SET status='submitted',approved_at=NULL,review_note=$2,review_after=NULL,decision_at=NULL,version=version+1,contest_verified=false WHERE id=$1",[id,note]);
   await enqueue(db,`undo:${id}:${version}`,'decision',{id,version:version+1,deputy:report.deputy_id,decision:'submitted',note:'Одобрение отменено: '+note});
   await audit(db,actor.id,'Одобрение отменено',{report:id,note});
 }
@@ -84,7 +84,7 @@ export async function balances(db:Pool,actor:Actor) {
   const scope=actor.role==='owner'?null:actor.id;
   const rates=await effectiveRates(db);
   return (await db.query(`SELECT d.telegram_id,d.nickname,d.account,d.removed_at,
-    coalesce((SELECT sum(CASE kind WHEN 'high' THEN $2::bigint ELSE $3::bigint END) FROM reports WHERE deputy_id=d.telegram_id AND status='submitted'),0)::text AS pending,
+    coalesce((SELECT sum(coalesce((quoted_rates->>'premium')::bigint,CASE kind WHEN 'high' THEN $2::bigint ELSE $3::bigint END)) FROM reports WHERE deputy_id=d.telegram_id AND status='submitted'),0)::text AS pending,
     coalesce((SELECT sum(amount) FROM payouts WHERE deputy_id=d.telegram_id),0)::text AS accrued,
     coalesce((SELECT sum(paid_amount) FROM payouts WHERE deputy_id=d.telegram_id),0)::text AS paid,
     coalesce((SELECT sum(amount-paid_amount) FROM payouts WHERE deputy_id=d.telegram_id),0)::text AS owed

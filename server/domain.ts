@@ -100,7 +100,7 @@ export async function completedReport(db: PoolClient, actor: Actor, data: {
     version = row.version+1;
     await saveReportRevision(db,id);
     await db.query(`UPDATE reports SET kind=$2,account=$3,cooldown=$4,status='submitted',
-      ended_at=coalesce(ended_at,now()),submitted_at=now(),version=$5,review_note='' WHERE id=$1`,
+      ended_at=coalesce(ended_at,now()),submitted_at=now(),version=$5,review_note='',review_after=NULL WHERE id=$1`,
     [id,data.kind,data.account,data.cooldown,version]);
 
   } else {
@@ -160,21 +160,26 @@ export async function deputyDebt(db: Pool | PoolClient, deputy: string) {
   return result.rows[0].total as string;
 }
 
-export async function deputyReportTotal(db:Pool|PoolClient,deputy:string,rates:Awaited<ReturnType<typeof effectiveRates>>) {
-  const {rows}=await db.query(`SELECT (
-    coalesce((SELECT sum(amount-paid_amount) FROM payouts WHERE deputy_id=$1 AND paid_at IS NULL),0)
-    + coalesce((SELECT sum(CASE kind WHEN 'high' THEN $2::bigint ELSE $3::bigint END)
-      FROM reports WHERE deputy_id=$1 AND status='submitted'),0)
-  )::text AS total`,[deputy,rates.high.premium,rates.medium.premium]);
-  return rows[0].total as string;
+export async function deputyReportBalance(db:Pool|PoolClient,deputy:string,rates:Awaited<ReturnType<typeof effectiveRates>>) {
+  const {rows}=await db.query(`WITH amounts AS (
+    SELECT coalesce((SELECT sum(amount-paid_amount) FROM payouts WHERE deputy_id=$1 AND paid_at IS NULL),0) AS owed,
+      coalesce((SELECT sum(coalesce((quoted_rates->>'premium')::bigint,CASE kind WHEN 'high' THEN $2::bigint ELSE $3::bigint END))
+         FROM reports WHERE deputy_id=$1 AND status='submitted'),0) AS pending
+    ) SELECT (owed+pending)::text AS total,owed::text,pending::text FROM amounts`,
+  [deputy,rates.high.premium,rates.medium.premium]);
+  return rows[0] as {total:string;owed:string;pending:string};
 }
 
 async function queueReport(db:PoolClient,deputy:string,id:string,version:number,kind:Kind,origin?:{
   sourceChat:string;sourceTopic:number;sourceMessage:number;
 }) {
   const rates=await effectiveRates(db);
-  const reportTotal=await deputyReportTotal(db,deputy,rates);
-  await enqueue(db,`report:${id}:${version}`,'report',{id,version,...origin,reportTotal,reportPremium:String(rates[kind].premium)});
+  const {rows}=await db.query(`UPDATE reports SET quoted_rates=CASE
+    WHEN quoted_rates->>'kind'=$3 THEN quoted_rates ELSE $2 END WHERE id=$1 RETURNING quoted_rates`,
+    [id,{kind,...rates[kind]},kind]);
+  const balance=await deputyReportBalance(db,deputy,rates);
+  await enqueue(db,`report:${id}:${version}`,'report',{id,version,...origin,reportTotal:balance.total,reportOwed:balance.owed,
+    reportPending:balance.pending,reportPremium:String(rows[0].quoted_rates.premium)});
 }
 
 export async function take(db: PoolClient, actor: Actor, data: { requestId: string; kind: Kind; account: string; balanceBefore: number }, image: Image, store: StoreScreenshot) {
@@ -215,7 +220,7 @@ export async function submit(db: PoolClient, actor: Actor, id: string, data: { v
   if (end) await evidence(db, id, 'end', end, store);
   await db.query(`UPDATE reports SET status='submitted', ended_at=coalesce(ended_at,now()),
     submitted_at=now(), first_submitted_at=coalesce(first_submitted_at,clock_timestamp()),
-    balance_after=$2, comment=$3, review_note='', version=version+1 WHERE id=$1`,
+    balance_after=$2, comment=$3, review_note='', review_after=NULL, version=version+1 WHERE id=$1`,
     [id, data.balanceAfter, data.comment]);
   const version = data.version + 1;
   await saveReportRevision(db,id);
@@ -227,6 +232,25 @@ export async function submit(db: PoolClient, actor: Actor, id: string, data: { v
 export const decisions = { approved: 'Отчёт одобрен', rejected: 'Отчёт отклонён', revision: 'Отчёт на доработке' } as const;
 const contestEntry = `EXISTS(SELECT 1 FROM contests c
   WHERE r.first_submitted_at >= c.starts_at AND r.first_submitted_at < c.ends_at)`;
+export async function deferReview(db:PoolClient,actor:Actor,id:string,version:number,date?:string) {
+  requireRole(actor,'owner');
+  const row=await lockReport(db,id);
+  if(row.status!=='submitted'||row.version!==version) throw new Problem(409,'Отчёт изменился. Обновите список.');
+  const result=await db.query(`WITH local AS (SELECT timezone,now() AT TIME ZONE timezone AS local_now FROM company),
+    requested AS (SELECT ((coalesce($2::date,local_now::date+CASE WHEN local_now::time>=time '22:00' THEN 1 ELSE 0 END)
+      +time '22:00') AT TIME ZONE timezone) AS evening FROM local)
+    UPDATE reports SET review_after=evening FROM requested WHERE reports.id=$1 AND evening>now()
+      AND evening<=now()+interval '31 days' RETURNING review_after`,[id,date]);
+  if(!result.rowCount) throw new Problem(400,'Выберите будущий вечер в ближайшие 30 дней.');
+  const until:Date=result.rows[0].review_after;
+  if(row.review_after?.getTime()===until.getTime()) return until;
+  await db.query(`INSERT INTO outbox(event_key,kind,data,available_at)
+    VALUES($1,'report_overdue',$2,$3) ON CONFLICT DO NOTHING`,
+  [`defer:${id}:${version}:${until.toISOString()}`,{id,version,status:'submitted',deputy:actor.id,deferUntil:until.toISOString()},until]);
+  await audit(db,actor.id,'Отчёт отложен',{report:id,until});
+  return until;
+}
+
 export async function review(db: PoolClient, actor: Actor, id: string, version: number, decision: keyof typeof decisions, note: string, contestVerified = false,
   photoNotes?:{start?:string;end?:string}) {
   if (!actor.reviewer) requireRole(actor, 'owner');
@@ -239,9 +263,9 @@ export async function review(db: PoolClient, actor: Actor, id: string, version: 
     !(await db.query(`SELECT ${contestEntry} AS eligible FROM reports r WHERE r.id=$1`,[id])).rows[0].eligible)) {
     throw new Problem(400,'Этот отчёт нельзя включить в зачёт конкурса.');
   }
-  await db.query(`UPDATE reports SET status=$2,review_note=$3,decision_at=now(),
+  await db.query(`UPDATE reports SET status=$2,review_note=$3,decision_at=now(),review_after=NULL,
     approved_at=CASE WHEN $2='approved' THEN now() END,contest_verified=$4 WHERE id=$1`, [id, decision, note, contestVerified]);
-  const rate=(await effectiveRates(db))[row.kind as Kind];
+  const rate=row.quoted_rates??(await effectiveRates(db))[row.kind as Kind];
   if (decision === 'approved') {
     await db.query('INSERT INTO payouts(report_id,deputy_id,amount,revenue,rent) VALUES($1,$2,$3,$4,$5)',
       [id, row.deputy_id, rate.premium,rate.revenue,rate.rent]);
@@ -255,7 +279,7 @@ export async function review(db: PoolClient, actor: Actor, id: string, version: 
     }
   }
   await enqueue(db, `decision:${id}:${version}`, 'decision', { id, version, deputy: row.deputy_id, decision, note:feedback.filter(Boolean).join('\n') });
-  await audit(db, actor.id, decisions[decision], { report: id, note });
+  await audit(db, actor.id, decisions[decision], { report: id, note, version, reviewerRole:actor.role });
   return decision==='approved' && actor.role==='owner' ? `${decisions[decision]} · Чистая прибыль +${(rate.revenue-rate.rent-rate.premium).toLocaleString('ru-RU')} ₽` : decisions[decision];
 }
 
@@ -303,7 +327,17 @@ export async function company(db: Pool | PoolClient) {
   return (await db.query('SELECT * FROM company')).rows[0];
 }
 
-export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number, page: number, filter: string, search = '', kind = 'all') {
+export function dailyProfit(db:Pool|PoolClient,scope:string|null,timezone:string,days:number) {
+  return db.query(`WITH days AS (SELECT ((now() AT TIME ZONE $2)::date - n) AS day FROM generate_series(0,$3::int-1) n)
+      SELECT to_char(day,'YYYY-MM-DD') AS day, coalesce(sum(p.revenue),0)::text AS value,
+        coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
+        coalesce(sum(p.amount),0)::text AS premium, coalesce(sum(p.rent),0)::text AS rent,
+        count(p.report_id)::int AS count
+      FROM days LEFT JOIN reports r ON (r.approved_at AT TIME ZONE $2)::date=day AND ($1::text IS NULL OR r.deputy_id=$1)
+      LEFT JOIN payouts p ON p.report_id=r.id GROUP BY day ORDER BY day`, [scope, timezone, days]);
+}
+
+export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number, page: number, filter: string, search = '', kind = 'all', month = '', queue = 'ready', unpaid = false, deputy = '') {
   const settings = await company(db);
   const scope = actor.role === 'owner' ? null : actor.id;
   const summary = summarySql();
@@ -311,16 +345,19 @@ export async function snapshot(db: Pool | PoolClient, actor: Actor, days: number
     db.query(summarySql(true) + 'WHERE ($1::text IS NULL OR r.deputy_id=$1)', [scope]),
     db.query(summary + `WHERE ($1::text IS NULL OR r.deputy_id=$1)
       AND (r.approved_at AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3::int`, [scope, settings.timezone, days]),
-    db.query(`WITH days AS (SELECT ((now() AT TIME ZONE $2)::date - n) AS day FROM generate_series(0,$3::int-1) n)
-      SELECT to_char(day,'YYYY-MM-DD') AS day, coalesce(sum(p.revenue),0)::text AS value,
-        coalesce(sum(p.revenue-p.rent-p.amount),0)::text AS profit,
-        coalesce(sum(p.amount),0)::text AS premium
-      FROM days LEFT JOIN reports r ON (r.approved_at AT TIME ZONE $2)::date=day AND ($1::text IS NULL OR r.deputy_id=$1)
-      LEFT JOIN payouts p ON p.report_id=r.id GROUP BY day ORDER BY day`, [scope, settings.timezone, days]),
+    dailyProfit(db,scope,settings.timezone,days),
     db.query(reportSelect + ` WHERE ($1::text IS NULL OR r.deputy_id=$1)
       AND ($2='all' OR r.status=$2)
       AND ($4='' OR position(lower($4) in lower(d.nickname))>0 OR position(lower($4) in r.id::text)>0)
-      AND ($5='all' OR r.kind=$5) ORDER BY CASE WHEN $2='submitted' THEN r.submitted_at END ASC,r.started_at DESC,r.id LIMIT 21 OFFSET $3`, [scope, filter, page * 20, search, kind]),
+      AND ($5='all' OR r.kind=$5)
+      AND ($6='' OR to_char(coalesce(r.submitted_at,r.started_at) AT TIME ZONE $7,'YYYY-MM')=$6)
+      AND (NOT $9::boolean OR p.amount>p.paid_amount)
+      AND ($10='' OR r.deputy_id=$10)
+      AND (($8='deferred' AND r.status='submitted' AND r.review_after>now())
+        OR ($8='ready' AND ($2<>'submitted' OR $1 IS NOT NULL OR r.review_after IS NULL OR r.review_after<=now())))
+      ORDER BY CASE WHEN $2='submitted' AND $8='ready' THEN r.review_after END DESC NULLS LAST,
+        CASE WHEN $2='submitted' THEN r.submitted_at END ASC,r.started_at DESC,r.id LIMIT 21 OFFSET $3`,
+      [scope,filter,page*20,search,kind,month,settings.timezone,queue,unpaid,deputy]),
     db.query(reportSelect + " WHERE r.deputy_id=$1 AND r.status='active'", [scope]),
     db.query("SELECT count(*)::int AS count FROM reports WHERE status='submitted' AND ($1::text IS NULL OR deputy_id=$1)", [scope]),
     db.query(`SELECT d.*, (SELECT count(*)::int FROM reports r WHERE r.deputy_id=d.telegram_id

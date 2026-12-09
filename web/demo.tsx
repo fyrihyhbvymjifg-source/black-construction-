@@ -10,9 +10,28 @@ const sample=[
   {id:'DEMO-03',name:'Oleg_Builder',kind:'Средняя',state:'approved',premium:250000},
 ] as const;
 const pages=[{id:'overview',label:'Обзор',icon:BarChart3},{id:'today',label:'Сегодня',icon:CalendarDays},{id:'reports',label:'Отчёты',icon:ClipboardList},{id:'payments',label:'Выплаты',icon:Wallet}] as const;
+function ReportPhotoExample() {
+  return <main className="demo-cabinet">
+    <Panel title="Два учебных кадра" subtitle="Схема для первого отчёта. В игре сделайте собственные скриншоты.">
+      <div className="lesson-photos">
+        {[
+          {image:'/construction.webp',caption:'1. Взятие стройки в офисе',time:'18:10',detail:'На снимке видно, что стройку взяли.'},
+          {image:'/construction-night-mobile.webp',caption:'2. Завершение стройки',time:'18:28',detail:'На снимке видно, что работа завершена.'},
+        ].map(frame=><figure key={frame.caption}>
+          <div className="lesson-frame"><img src={frame.image} alt="Иллюстрация для учебного примера"/>
+            <span className="lesson-time">/time · {frame.time}</span></div>
+          <figcaption><strong>{frame.caption}</strong><p>{frame.detail} Строка /time читается на кадре.</p></figcaption>
+        </figure>)}
+      </div>
+    </Panel>
+    <a className="text-button" href="?demo=1">Открыть демо кабинета</a>
+  </main>;
+}
+
 export function DemoCabinet() {
   const [kind,setKind]=useState<typeof pages[number]['id']>('overview');
   const [selected,setSelected]=useState<typeof sample[number]>();
+  if(new URLSearchParams(location.search).get('training')==='1') return <ReportPhotoExample/>;
   return <main className="demo-cabinet">
     <a className="text-button" href="./"><ArrowLeft size={17}/> Вернуться к входу</a>
     <ScenicHero workspace><div className="hero-inner"><div className="hero-account"><span/> Демо с тестовыми данными</div>

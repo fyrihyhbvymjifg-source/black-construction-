@@ -1,3 +1,4 @@
+import { DailyProfit, ReportAmounts, ReportInsights } from './report-insights.js';
 import { DeputyRecords } from './overview.js';
 import { ActivityCalendar, Applications, Bonuses, CopyValue, DebtBoard, EvidenceGallery, Ranking, TransferHistory } from './workbench.js';
 import { ContestSettingsPanel } from './contest.js';
@@ -10,8 +11,8 @@ import { ActionForm, BuildSummary, Chart, Empty, Modal, Notice, Pagination, Pane
 type Refresh = (message?: string) => Promise<void>;
 type SelectReport = (report: Report) => void;
 
-export function ReportDialog({ report, data, close, refresh, next, edit, openReport }: {
-  report:Report;data:Dashboard;close:()=>void;refresh:Refresh;next?:()=>Promise<void>;edit?:()=>void;openReport?:(id:string)=>void;
+export function ReportDialog({ report, data, close, refresh, next, edit, openReport, openTransfer }: {
+  report:Report;data:Dashboard;close:()=>void;refresh:Refresh;next?:()=>Promise<void>;edit?:()=>void;openReport?:(id:string)=>void;openTransfer?:(id:string)=>void;
 }) {
   const owner = data.actor.role === 'owner';
   const canReview=owner || Boolean(data.actor.reviewer && data.actor.id!==report.deputy_id);
@@ -19,16 +20,26 @@ export function ReportDialog({ report, data, close, refresh, next, edit, openRep
   const [note,setNote]=useState('');
   const [undo,setUndo]=useState(false);
   const [advance,setAdvance]=useState(false);
+  const [amounts,setAmounts]=useState(false);
+  const [defer,setDefer]=useState(false);
+  const rate=report.quoted_rates??data.rates[report.kind];
+  const waitingMinutes=report.submitted_at?Math.max(0,Math.floor((Date.parse(data.serverTime)-Date.parse(report.submitted_at))/60000)):0;
   return <Modal title={kindLabels[report.kind]+' стройка'} close={close}>
     <div className="report-meta"><StatusChip report={report}/><span>#{report.id.slice(0,8).toUpperCase()} · {report.nickname}</span></div>
     <ol className="report-timeline" aria-label="Статус отчёта"><li className="done">Создан</li><li className={report.ended_at?'done':''}>Отправлен</li><li className={['approved','rejected','revision'].includes(report.status)?'done':''}>{report.status==='rejected'?'Отклонён':report.status==='revision'?'Доработка':'Проверен'}</li><li className={report.paid_at?'done':''}>Выплачен</li></ol><dl className="details">
       {report.ended_at && <div><dt>Дата отчёта</dt><dd>{dt(report.ended_at,data.company.timezone)}</dd></div>}
       <div><dt>Игровой счёт</dt><dd>{report.account}</dd></div>
-      {owner&&<><div><dt>Доход</dt><dd>{rub(report.revenue??data.rates[report.kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(report.rent??data.rates[report.kind].rent)}</dd></div><div><dt>{report.status==='approved'?'Учтённая чистая прибыль':'Прибыль после одобрения'}</dt><dd>{rub(Number(report.revenue??data.rates[report.kind].revenue)-Number(report.rent??data.rates[report.kind].rent)-Number(report.premium??data.rates[report.kind].premium))}</dd></div></>}
+      {owner&&<><div><dt>Доход</dt><dd>{rub(report.revenue??rate.revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(report.rent??rate.rent)}</dd></div><div><dt>{report.status==='approved'?'Учтённая чистая прибыль':'Прибыль после одобрения'}</dt><dd>{rub(Number(report.revenue??rate.revenue)-Number(report.rent??rate.rent)-Number(report.premium??rate.premium))}</dd></div></>}
+      {report.status==='submitted'&&report.submitted_at&&<div><dt>В очереди</dt><dd>{waitingMinutes>=60?Math.floor(waitingMinutes/60)+' ч ':''}{waitingMinutes%60} мин</dd></div>}
+      {report.review_after&&Date.parse(report.review_after)>Date.now()&&<div><dt>Отложен до</dt><dd>{dt(report.review_after,data.company.timezone)}</dd></div>}
       {report.cooldown && <div><dt>Окончание КД</dt><dd>{report.cooldown}</dd></div>}
-      <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? data.rates[report.kind].premium)}</dd></div>
+      <div><dt>{report.premium ? 'Начисленная премия' : 'Премия после одобрения'}</dt><dd>{rub(report.premium ?? rate.premium)}</dd></div>
+      {report.quoted_rates&&<div><dt>Премия по ставке при подаче</dt><dd>{rub(report.quoted_rates.premium)}</dd></div>}
       {report.contest_entry && report.status==='approved' && <div><dt>Баллы конкурса</dt><dd>{report.contest_verified?(report.kind==='high'?2:1):0}</dd></div>}
     </dl>
+    {(owner||data.actor.id===report.deputy_id)&&<details className="history-item" onToggle={event=>setAmounts(event.currentTarget.open)}>
+      <summary>Как посчитана сумма</summary>{amounts&&<ReportAmounts report={report} timezone={data.company.timezone} openTransfer={openTransfer}/>}
+    </details>}
     <EvidenceGallery id={report.id} hasEnd={report.has_end}/>
     <div className="finance-links"><CopyValue value={report.account} label="Копировать счёт"/>{(report.source_chat||report.telegram_chat)?.startsWith('-100') && (report.source_message||report.telegram_message) && <a className="secondary" href={'https://t.me/c/'+(report.source_chat||report.telegram_chat)!.slice(4)+'/'+(report.source_message||report.telegram_message)} target="_blank" rel="noreferrer">Открыть в группе ↗</a>}</div>
     {!canReview && report.status==='submitted' && <button className="primary" onClick={edit}>Исправить до проверки</button>}
@@ -54,6 +65,13 @@ export function ReportDialog({ report, data, close, refresh, next, edit, openRep
       </label>}
       {next&&<label className="checkbox"><input type="checkbox" checked={advance} onChange={e=>setAdvance(e.target.checked)}/> После решения открыть следующий отчёт</label>}
     </ActionForm>}
+    {owner&&report.status==='submitted'&&<>
+      <button className="text-button" type="button" onClick={()=>setDefer(!defer)}>Отложить до вечера</button>
+      {defer&&<ActionForm label="Отложить проверку" submit={async form=>{
+        await api('/reports/'+report.id+'/defer','POST',{version:report.version,date:String(form.get('date')||'')||undefined});
+        await refresh('Отчёт отложен');close();
+      }}><label>Выбрать дату (по умолчанию ближайшие 22:00)<input name="date" type="date"/></label></ActionForm>}
+    </>}
     {owner && report.status==='approved' && !Number(report.paid_amount??0) && !report.paid_at && <>
       <button className="text-button" onClick={()=>setUndo(!undo)}>Отменить ошибочное одобрение</button>
       {undo&&<ActionForm label="Отменить начисление и вернуть на проверку" submit={async form=>{await api('/reports/'+report.id+'/undo','POST',{version:report.version,note:String(form.get('note'))});await refresh('Одобрение отменено');close();}}><label>Причина отмены<textarea name="note" required maxLength={500}/></label><p className="muted">Премия и прибыль по этому отчёту будут убраны из учёта.</p></ActionForm>}
@@ -195,7 +213,9 @@ export function AnalyticsPage({data,days,setDays,select}: {data:Dashboard;days:n
       <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-rent-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
       <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rent)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-rent-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
     </Panel>
+    <DailyProfit data={data}/>
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
+    {!personal&&<ReportInsights data={data}/>}
     <ActivityCalendar data={data} select={select}/><Ranking/>
     <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(data.rates[kind].rent)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].rent-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
   </>;

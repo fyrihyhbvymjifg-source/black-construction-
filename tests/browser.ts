@@ -130,6 +130,9 @@ test('Веб-интерфейс: кабинет владельца, мобиль
   await fits(ownerPage);
   await ownerPage.getByRole('button',{name:'Аналитика Доходы и результаты'}).click();
   await ownerPage.getByRole('heading',{name:'Результаты компании'}).waitFor();
+  const daily=ownerPage.getByRole('region',{name:'Таблица прибыли по дням'});
+  await daily.getByRole('columnheader',{name:'Чистая прибыль'}).waitFor();
+  assert.equal(await daily.locator('tbody tr').count(),7);
   await ownerPage.getByRole('heading',{name:'Экономика строек'}).waitFor();
   await navigation(ownerPage,true,'Обзор');
 

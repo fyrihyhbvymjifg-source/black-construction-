@@ -1,3 +1,5 @@
+import { effectiveRates } from './rates.js';
+import { reportInsights, reportsCsv } from './report-insights.js';
 import { ensureTopics } from './topics.js';
 import { contestBoard, contestSettingsSchema, defaultContestSettings, finalizeContest } from './contests.js';
 import { registerOperations } from './operations-api.js';
@@ -13,7 +15,7 @@ import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
 import { authenticWebhook, handleUpdate, telegramApi, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
 import { telegramGroupInvite, type Config } from './config.js';
-import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, imageFrom, payout, reportSelect, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
+import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, deferReview, imageFrom, payout, reportSelect, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
 const text = (length: number) => z.string().trim().min(1).max(length);
 const optionalText = (length: number) => z.string().trim().max(length).default('');
@@ -127,8 +129,12 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       filter: z.enum(['all','active','submitted','revision','rejected','approved']).default('all'),
       search: z.string().trim().max(64).default(''),
       kind: z.enum(['all','high','medium']).default('all'),
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      queue: z.enum(['ready','deferred']).default('ready'),
+      unpaid:z.enum(['0','1']).default('0'),
+      deputy:telegramId.optional(),
     }).parse(req.query);
-    res.json(await snapshot(pool!, res.locals.actor, query.days, query.page, query.filter, query.search, query.kind));
+    res.json(await snapshot(pool!, res.locals.actor, query.days, query.page, query.filter, query.search, query.kind, query.month, res.locals.actor.role==='owner'?query.queue:'ready',query.unpaid==='1',res.locals.actor.role==='owner'?query.deputy:undefined));
   });
   api.get('/contest', async (req,res) => {
     const contest = id.optional().parse(req.query.id);
@@ -149,6 +155,22 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     const row=(await pool!.query(reportSelect+' WHERE r.id=$1 AND '+reportAccess,[report,...reportScope(actor)])).rows[0];
     if (!row) throw new Problem(404,'Отчёт не найден.');
     res.json(row);
+  });
+  api.get('/reports/:id/amounts',async(req,res)=>{
+    const actor:Actor=res.locals.actor;
+    const {rows}=await pool!.query('SELECT deputy_id FROM reports WHERE id=$1 AND ($2::text IS NULL OR deputy_id=$2)',
+      [id.parse(req.params.id),actor.role==='owner'?null:actor.id]);
+    if(!rows[0]) throw new Problem(404,'Отчёт не найден.');
+    const tariff=await effectiveRates(pool!);
+    const breakdown=await pool!.query(`SELECT r.id,r.status,p.amount,p.paid_amount,
+      CASE WHEN r.status='submitted' THEN coalesce((r.quoted_rates->>'premium')::bigint,CASE WHEN r.kind='high' THEN $2::bigint ELSE $3::bigint END)
+        ELSE p.amount-p.paid_amount END AS remaining,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('id',t.id,'amount',i.amount::text,'date',t.created_at) ORDER BY t.created_at DESC),'[]')
+        FROM transfer_items i JOIN transfers t ON t.id=i.transfer_id WHERE i.report_id=r.id) AS transfers
+      FROM reports r LEFT JOIN payouts p ON p.report_id=r.id WHERE r.deputy_id=$1
+      AND (r.status='submitted' OR p.amount>p.paid_amount OR r.id=$4)
+      ORDER BY (r.id=$4) DESC,r.started_at DESC,r.id`,[rows[0].deputy_id,tariff.high.premium,tariff.medium.premium,req.params.id]);
+    res.json(breakdown.rows);
   });
   api.get('/reports/:id/history',async(req,res)=>{
     const report=id.parse(req.params.id);
@@ -311,6 +333,11 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     const result=await change(res.locals.actor,(db,actor)=>transfer(db,actor,data,proof?()=>storage!.upload(actor.id,'end',proof).then(p=>p.fileId):undefined));
     res.json({id:result});
   });
+  api.post('/reports/:id/defer',async(req,res)=>{
+    const data=z.object({version,date:day.optional()}).parse(req.body);
+    const until=await change(res.locals.actor,(db,actor)=>deferReview(db,actor,id.parse(req.params.id),data.version,data.date));
+    res.json({until});
+  });
   api.post('/reports/:id/undo',async(req,res)=>{
     const data=z.object({version,note:text(500)}).parse(req.body);
     await change(res.locals.actor,(db,actor)=>undoApproval(db,actor,id.parse(req.params.id),data.version,data.note));res.json({ok:true});
@@ -319,6 +346,35 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
   api.use('/owner', owner);
   owner.use((_req, res, next) => { requireRole(res.locals.actor, 'owner'); next(); });
   const supportFields='id,author_id,author_name,description,screen,app_version,created_at,closed_at,transfer_id,screenshot IS NOT NULL AS has_screenshot';
+  owner.get('/reports/deputies',async(_req,res)=>{
+    res.json((await pool!.query('SELECT telegram_id,nickname FROM deputies ORDER BY lower(nickname),telegram_id')).rows);
+  });
+  owner.get('/reports/insights',async(_req,res)=>res.json(await reportInsights(pool!)));
+  owner.get('/reports/export',async(req,res)=>{
+    const {from,to}=z.object({from:day,to:day}).parse(req.query);
+    res.attachment(`reports-${from}-${to}.csv`).type('text/csv').send(await reportsCsv(pool!,from,to));
+  });
+  owner.get('/reports/diagnostics',async(_req,res)=>{
+    const settings=await company(pool!);
+    const latest=(await pool!.query(`SELECT delivery_result,delivered_at,last_error,attempts
+      FROM outbox WHERE kind='report' ORDER BY id DESC LIMIT 1`)).rows[0]??null;
+    let access:'unknown'|'all'|'limited'|'failed'='unknown';
+    if(settings.group_id) {
+      const send=telegramTransport??telegramApi(config!.BOT_TOKEN);
+      try {
+        const bot=await send<{id:number;can_read_all_group_messages?:boolean}>('getMe',{});
+        if(!bot?.id) throw new TelegramError(502);
+        const membership=await send<{status:string}>('getChatMember',{chat_id:settings.group_id,user_id:bot.id});
+        const status=membership?.status;
+        access=status==='administrator'||(status==='member'&&bot.can_read_all_group_messages)
+          ?'all':status==='member'?'limited':'failed';
+      } catch(error) {
+        if(!(error instanceof TelegramError)) throw error;
+        access='failed';
+      }
+    }
+    res.json({group:Boolean(settings.group_id),topic:Boolean(settings.reports_topic&&settings.reports_topic!==1),access,latest});
+  });
   owner.get('/support',async(req,res)=>{
     const status=z.enum(['open','closed']).default('open').parse(req.query.status);
     const page=z.coerce.number().int().min(0).max(10000).default(0).parse(req.query.page);

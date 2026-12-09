@@ -7,9 +7,9 @@ type SelectReport = (report: Report) => void;
 
 type FinanceMetric = 'profit'|'revenue'|'treasury'|'owed'|'accrued'|'paid';
 
-export function Overview({ data, days, setDays, select, openReports, openApproved, openPayments, take }: {
+export function Overview({ data, days, setDays, select, openReports, openApproved, openPayments, openAnalytics, take }: {
   data?: Dashboard; days: number; setDays: (n:number)=>void; select:SelectReport; openReports:()=>void;
-  openApproved:()=>void;openPayments:()=>void;take:()=>void;
+  openApproved:()=>void;openPayments:()=>void;openAnalytics:()=>void;take:()=>void;
 }) {
   const personal = data?.actor.role === 'deputy';
   const [detail,setDetail] = useState<FinanceMetric|null>(null);
@@ -42,6 +42,14 @@ export function Overview({ data, days, setDays, select, openReports, openApprove
           onOpen={total?()=>setDetail(key):undefined}/>;
       })}
     </div>
+    {data&&!personal&&<Panel title="Чистая прибыль" subtitle="По одобренным отчётам"
+      action={<button className="secondary" onClick={openAnalytics}>Таблица прибыли по дням <ArrowRight size={16}/></button>}>
+      <div className="profit-strip">
+        {[['Сегодня',data.points.at(-1)?.profit],['Вчера',data.points.at(-2)?.profit]].map(([label,amount])=><div key={label}>
+          <span>{label}</span><strong className={Number(amount)<0?'daily-loss':Number(amount)>0?'daily-gain':undefined}>{rub(amount??0)}</strong>
+        </div>)}
+      </div>
+    </Panel>}
     {selected && <Modal title={selected.label} close={()=>setDetail(null)}>
       <div className="finance-total"><small>За всё время</small><strong>{rub(selected.value)}</strong><span>{selected.note}</span></div>
       <dl className="details finance-details">{selected.rows.map(([label,amount])=><div key={label}><dt>{label}</dt><dd>{rub(amount)}</dd></div>)}</dl>

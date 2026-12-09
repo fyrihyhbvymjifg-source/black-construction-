@@ -21,3 +21,30 @@
 .hero-entry-actions { display:flex; flex-wrap:wrap; gap:9px; }
 .shortcut-settings { margin-top:5px; }
 @media(max-width:500px) { .top-tools .calendar { display:none; } }
+
+.daily-report-scroll { overflow-x:auto; }
+.daily-report-table { border-collapse:collapse; width:100%; text-align:right; font-size:.86rem; white-space:nowrap; }
+.daily-report-table th,.daily-report-table td { border-bottom:1px solid var(--line); padding:.65rem .5rem; }
+.daily-report-table th:first-child { text-align:left; }
+.daily-report-table thead th { color:var(--muted); font-weight:650; }
+.daily-gain { color:#80d9b8; }
+.daily-loss { color:#ffb1b1; }
+.amount-report-list { padding-inline-start:1.2rem; }
+.amount-report-list li { margin-block:.3rem; overflow-wrap:anywhere; }
+.report-entry-filters { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; margin-block:.5rem 1rem; }
+.report-entry-filters label { font-size:.86rem; }
+.profit-strip { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; }
+.profit-strip > div { display:grid; gap:.3rem; padding:.7rem; border:1px solid var(--line); border-radius:12px; }
+.profit-strip span { color:var(--muted); font-size:.8rem; }
+.profit-strip strong { overflow-wrap:anywhere; }
+.lesson-photos { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:1rem; }
+.lesson-photos figure { margin:0; }
+.lesson-frame { position:relative; border-radius:12px; overflow:hidden; }
+.lesson-frame img { display:block; width:100%; aspect-ratio:16/9; object-fit:cover; }
+.lesson-time { position:absolute; inset:auto .6rem .6rem auto; border:1px solid var(--accent); border-radius:6px; background:#141a26; padding:.3rem .5rem; }
+.lesson-photos figcaption { margin-top:.5rem; }
+.lesson-photos figcaption p { font-size:.85rem; color:var(--muted); }
+.daily-report-scroll-hint { display:none; }
+@media (max-width:560px) {
+  .daily-report-scroll-hint { display:block; font-size:.75rem; margin:.6rem 0 0; }
+}
