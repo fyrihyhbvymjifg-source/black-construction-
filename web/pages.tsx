@@ -6,7 +6,7 @@ import { ContestSettingsPanel } from './contest.js';
 import { ReportHistoryPanel } from './operations.js';
 import { TrainingAssignmentControl } from './training.js';
 import { TeamInactivity } from './team-inactivity.js';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Banknote, Building2, Clock3, Settings2, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
 import { ActionForm, BuildSummary, Chart, Empty, Modal, Notice, Pagination, Panel, Photo, ReportList, StatusChip } from './ui.js';
@@ -118,9 +118,17 @@ function useResource<T>(path: string) {
   return {value,error,reload};
 }
 function ResourceState({ error }: {error:string}) { return error ? <Notice>{error}</Notice> : <p className="muted" role="status">Загрузка…</p>; }
-export function Team({ timezone, notify, previewTraining }: {timezone:string;notify:(message:string)=>void;previewTraining:()=>void}) {
+export function Team({ timezone, notify, previewTraining, section }: {
+  timezone:string;notify:(message:string)=>void;previewTraining:()=>void;section?:string|null;
+}) {
   const {value,error,reload:reloadTeam} = useResource<Deputy[]>('/owner/team');
   const [revision,setRevision]=useState(0);
+  const applications=useRef<HTMLDivElement>(null);
+  const inactivity=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const target=section==='applications'?applications.current:section==='inactivity'?inactivity.current:null;
+    target?.scrollIntoView({block:'start'});
+  },[section]);
   const [deleting,setDeleting]=useState(false);
   const [editing,setEditing] = useState<string|null>(null);
   const [tab,setTab] = useState<'profile'|'warning'|'leave'>('profile');
@@ -135,8 +143,8 @@ export function Team({ timezone, notify, previewTraining }: {timezone:string;not
     setDeleting(false);setTab('profile');setRemove(null);setEditing(id);
     if(id!=='new') void reload().catch(error=>notify(error.message));
   }
-  return <><Applications timezone={timezone} onAccepted={()=>void reload()}/>
-    <TeamInactivity timezone={timezone} open={edit} revision={revision}/>
+  return <><div ref={applications} className="deep-linked-panel"><Applications timezone={timezone} onAccepted={()=>void reload()}/></div>
+    <div ref={inactivity} className="deep-linked-panel"><TeamInactivity timezone={timezone} open={edit} revision={revision}/></div>
     <Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
     action={<div className="broadcast-buttons"><button className="secondary" onClick={previewTraining}>Посмотреть обучение</button>
       <button className="primary" onClick={()=>edit('new')}>Добавить</button></div>}>

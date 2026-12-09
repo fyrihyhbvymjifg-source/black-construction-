@@ -36,7 +36,7 @@ test('На телефоне владелец видит неактивного �
   assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Quiet_Builder',weeklyNorm:2})).status,200);
   await app.pool.query("UPDATE deputies SET created_at=now()-interval '10 days' WHERE telegram_id=$1",[String(deputy)]);
   const mobile=await browser.newContext({...devices['iPhone 13'],viewport:{width:360,height:800}});
-  const {page,errors}=await open(mobile,app.url+'?view=team',owner);
+  const {page,errors}=await open(mobile,app.url+'?view=team&section=inactivity',owner);
   await page.getByRole('heading',{name:'Неактивные заместители',exact:true}).waitFor();
   await page.getByText('Quiet_Builder · дней без отчёта: 10',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Напомнить',exact:true}).click();
@@ -45,6 +45,8 @@ test('На телефоне владелец видит неактивного �
   const profile=page.getByRole('dialog',{name:'Quiet_Builder'});
   await profile.getByRole('button',{name:'Удалить сотрудника',exact:true}).waitFor();
   await fits(page);
+  await page.goto(app.url+'?view=broadcasts&section=announcement');
+  await page.getByRole('heading',{name:'Закреплённое объявление',exact:true}).waitFor();
   assert.deepEqual(errors,[]);
 });
 

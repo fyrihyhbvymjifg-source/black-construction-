@@ -46,7 +46,7 @@ function ActivityPanel({timezone}:{timezone:string}) {
 }
 
 const deliveryTitles:Record<string,string>={report:'Карточка отчёта в группе',review_alert:'Новый отчёт',report_overdue:'Напоминание об отчёте',
-  support_request:'Новое обращение',
+  support_request:'Новое обращение',training_menu:'Обновление меню после обучения',
   decision:'Решение по отчёту',team_notice:'Личная сводка или норма',team_inactivity:'Напоминание заместителю о стройках',payout:'Выплата',transfer:'Перевод',
   personal:'Личное сообщение',stats:'Сводка компании',contest_started:'Старт конкурса',contest_deadline:'Финиш конкурса',contest_results:'Итоги конкурса'};
 

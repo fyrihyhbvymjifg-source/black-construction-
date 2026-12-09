@@ -109,3 +109,4 @@
 .inactive-member-actions { display:flex;flex-wrap:wrap;align-items:center;gap:.4rem; }
 .inactive-member-actions .form,.inactive-member-actions .form button { margin:0; }
 .inactive-member-actions .form fieldset:empty { display:none; }
+.deep-linked-panel { scroll-margin-top:72px; }

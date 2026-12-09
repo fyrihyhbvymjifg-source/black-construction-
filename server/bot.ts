@@ -3,7 +3,7 @@ import { handleMemberScreen } from './member-screens.js';
 import { reportAttachment, type DownloadScreenshot, type TelegramAttachments } from './telegram-evidence.js';
 import { ensureTopics } from './topics.js';
 import { chatFlow } from './chat.js';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Problem } from './auth.js';
@@ -15,11 +15,11 @@ import { handleOperations, operationSettings, quietAt, scheduleOperations } from
 import { listInactiveMembers, readInactivitySettings } from './team-inactivity.js';
 import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
-import { backToMenu, cabinetButton, candidateMenu, memberMenu, showBotScreen } from './bot-menu.js';
+import { backToMenu, cabinetButton, candidateMenu, keyboardBack, keyboardMore, memberMenu, replyKeyboardAction, replyMenu, showBotScreen } from './bot-menu.js';
 
-async function hasTraining(pool:Pool,role:'owner'|'deputy',deputy:string) {
-  return role==='deputy'&&Boolean((await pool.query(
-    'SELECT 1 FROM deputy_training WHERE deputy_id=$1 AND completed_at IS NULL',[deputy])).rowCount);
+async function pendingTraining(db:Pool|PoolClient,deputy:string) {
+  return (await db.query<{step:number}>(
+    'SELECT step FROM deputy_training WHERE deputy_id=$1 AND completed_at IS NULL',[deputy])).rows[0];
 }
 
 type Payload = Record<string, unknown> | FormData;
@@ -163,6 +163,28 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     return;
   }
   if (await handleBroadcastReply(pool,send,update)) return;
+  const keyboardMessage=update.message;
+  if(keyboardMessage?.chat.type==='private'&&keyboardMessage.from?.id===keyboardMessage.chat.id&&keyboardMessage.text&&!keyboardMessage.reply_to_message) {
+    const text=keyboardMessage.text.trim();
+    const action=replyKeyboardAction(text);
+    if(action||text===keyboardMore||text===keyboardBack) {
+      const id=String(keyboardMessage.from.id);
+      const actor=await actorFor(pool,{id,name:''},config.OWNER_ID).catch(error=>{
+        if(!(error instanceof Problem))throw error;
+        return null;
+      });
+      const role=actor?.role??'candidate';
+      if(action&&(!action.role||action.role===role)) {
+        update={...update,message:{...keyboardMessage,text:action.command}};
+      } else {
+        const menu=replyMenu(config.PUBLIC_URL,role,text===keyboardMore,{
+          training:role==='deputy'?await pendingTraining(pool,id):undefined,reviewer:actor?.reviewer,
+        });
+        await send('sendMessage',{chat_id:id,...menu,...(action?{text:'Эта кнопка недоступна для вашей роли. Меню обновлено.'}:{})});
+        return;
+      }
+    }
+  }
   if (await handleOperations(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   if (await handleMemberScreen(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   const menuCallback=update.callback_query;
@@ -175,7 +197,8 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     let menu=candidateMenu();
     try {
       const actor=await actorFor(pool,{id:String(menuCallback.from.id),name:''},config.OWNER_ID);
-      menu=memberMenu(config.PUBLIC_URL,actor.role,menuCallback.data==='menu:more',await hasTraining(pool,actor.role,actor.id));
+      menu=memberMenu(config.PUBLIC_URL,actor.role,menuCallback.data==='menu:more',
+        actor.role==='deputy'&&Boolean(await pendingTraining(pool,actor.id)));
     } catch(error) {
       if(!(error instanceof Problem)) throw error;
     }
@@ -296,21 +319,23 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   if (msg.chat.type === 'private' && (reportCommand || command === '/start' || command === '/help')) {
     const reportLink = reportCommand || msg.text?.trim().split(/\s+/)[1] === 'report';
     const button = (label:string,view?:string) => cabinetButton(config.PUBLIC_URL,label,view);
-    let role;
+    let actor;
     try {
-      role = (await actorFor(pool,{id:String(msg.from.id),name:''},config.OWNER_ID)).role;
+      actor = await actorFor(pool,{id:String(msg.from.id),name:''},config.OWNER_ID);
     } catch (error) {
       if (!(error instanceof Problem)) throw error;
       await send('sendMessage',{...destination,text:`KRISTVAVE\n\n${error.message}\nВаш Telegram ID: ${msg.from.id}`});
       return;
     }
-    if (reportLink && role === 'deputy') {
+    if (reportLink && actor.role === 'deputy') {
       await send('sendMessage', { ...destination, text:'Закончили стройку? Откройте форму и приложите два скриншота.',
         reply_markup:{inline_keyboard:[[button('📝 Подать отчёт','construction')]]},
       });
       return;
     }
-    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role,false,await hasTraining(pool,role,String(msg.from.id))));
+    await send('sendMessage',{chat_id:msg.chat.id,...replyMenu(config.PUBLIC_URL,actor.role,false,{
+      training:actor.role==='deputy'?await pendingTraining(pool,actor.id):undefined,reviewer:actor.reviewer,
+    })});
   }
 }
 
@@ -532,6 +557,24 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
           if(member?.since===data.since) {
             await privateNotice(data.deputy,`🏗 Давно не было отчётов о стройке · дней без отчёта: ${member.days}.\n\nЕсли уже завершили стройку, приложите два скриншота с /time. Если пока не можете брать стройки, сообщите владельцу.`,
               cabinetButton(config.PUBLIC_URL,'Подать отчёт','construction'));
+          }
+        }
+      } else if(event.kind==='training_menu') {
+        const row=(await db.query(`SELECT t.id,t.step,t.completed_at,d.reviewer FROM deputy_training t
+          JOIN deputies d ON d.telegram_id=t.deputy_id WHERE d.telegram_id=$1 AND NOT d.blocked AND d.removed_at IS NULL`,
+        [data.deputy])).rows[0];
+        const phase=row?.completed_at?'completed':row?.step>0?'started':'assigned';
+        if(row?.id===data.assignment&&phase===data.phase) {
+          const menu=replyMenu(config.PUBLIC_URL,'deputy',false,{training:row.completed_at?undefined:row,reviewer:row.reviewer});
+          const text=phase==='completed'?'✅ Обучение пройдено. Меню обновлено.':phase==='started'
+            ?'🎓 Прогресс обучения сохранён. Продолжить можно кнопкой под полем ввода.'
+            :'🎓 Вам назначено обучение по отчётам. Откройте его кнопкой под полем ввода.';
+          try {
+            await send('sendMessage',{chat_id:data.deputy,...menu,text});
+            deliveryResult='sent';
+          } catch(error) {
+            if(!(error instanceof TelegramError)||![400,403].includes(error.apiCode))throw error;
+            deliveryResult='unreachable';
           }
         }
       } else if(event.kind==='team_notice') {

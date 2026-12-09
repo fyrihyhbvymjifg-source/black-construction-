@@ -42,8 +42,8 @@ function status(row:Entry) {
   return `Доставлено ${row.delivered} из ${row.total}`;
 }
 
-export function BroadcastCenter({timezone,refresh}:{timezone:string;refresh:()=>void}) {
-  const [view,setView]=useState<'messages'|'announcement'>('messages');
+export function BroadcastCenter({timezone,refresh,section}:{timezone:string;refresh:()=>void;section?:string|null}) {
+  const [view,setView]=useState<'messages'|'announcement'>(()=>section==='announcement'?'announcement':'messages');
   return <>
     <nav className="ops-tabs" aria-label="Рассылки и объявления">
       <button type="button" className={'secondary '+(view==='messages'?'current':'')} aria-pressed={view==='messages'}

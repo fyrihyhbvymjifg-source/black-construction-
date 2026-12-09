@@ -161,7 +161,11 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
       if(current.step!==step) throw new Problem(409,'Сначала пройдите предыдущий шаг.');
       const updated=(await db.query(`UPDATE deputy_training SET step=step+1,viewed_at=now(),
         completed_at=CASE WHEN step=3 THEN now() END WHERE id=$1 RETURNING *`,[assignment])).rows[0];
-      if(updated.completed_at) await audit(db,actor.id,'Обучение пройдено',{deputy:actor.id,training:assignment});
+      if(step===0) await enqueue(db,'training-menu:started:'+assignment,'training_menu',{deputy:actor.id,assignment,phase:'started'});
+      if(updated.completed_at) {
+        await audit(db,actor.id,'Обучение пройдено',{deputy:actor.id,training:assignment});
+        await enqueue(db,'training-menu:completed:'+assignment,'training_menu',{deputy:actor.id,assignment,phase:'completed'});
+      }
       return updated;
     });
     res.json(result);
@@ -513,6 +517,7 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
         ON CONFLICT(deputy_id) DO UPDATE SET id=excluded.id,step=0,assigned_at=now(),viewed_at=NULL,completed_at=NULL
         RETURNING *`,[deputy,assignment])).rows[0];
       await audit(db,res.locals.actor.id,'Обучение назначено',{deputy,training:assignment});
+      await enqueue(db,'training-menu:assigned:'+assignment,'training_menu',{deputy,assignment,phase:'assigned'});
       return saved;
     });
     res.json(result);

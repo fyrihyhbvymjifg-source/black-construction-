@@ -81,3 +81,67 @@ export function memberMenu(publicUrl:string,role:'owner'|'deputy',more=false,tra
     reply_markup:{inline_keyboard:actions},
   };
 }
+
+type MenuRole='owner'|'deputy'|'candidate';
+const chatActions=new Map<string,{command:string;role?:MenuRole}>([
+  ['📨 Подать заявку',{command:'/заявка',role:'candidate'}],
+  ['📋 Статус заявки',{command:'/статусзаявки'}],
+  ['❓ Как это работает',{command:'/каквступить'}],
+  ['❓ Инструкция',{command:'/help'}],
+  ['💰 Условия выплат',{command:'/условиявыплат'}],
+  ['🏆 Конкурс',{command:'/contest'}],
+  ['💰 Прибыль',{command:'/прибыль',role:'owner'}],
+  ['👀 Активность бота',{command:'/activity',role:'owner'}],
+  ['🧩 Проверить темы',{command:'/чаты',role:'owner'}],
+  ['💬 Отчёт в чате',{command:'/отчёт',role:'deputy'}],
+  ['📂 Список в чате',{command:'/reports',role:'deputy'}],
+]);
+export const keyboardMore='⋯ Ещё';
+export const keyboardBack='⬅️ Назад';
+export function replyKeyboardAction(text:string) { return chatActions.get(text); }
+
+export function replyMenu(publicUrl:string,role:MenuRole,more=false,{training,reviewer}: {
+  training?:{step:number};reviewer?:boolean;
+}={}) {
+  type Key={text:string;web_app?:{url:string}};
+  const key=(text:string):Key=>({text});
+  const app=(text:string,view?:string,section?:string):Key=>{
+    const button=cabinetButton(publicUrl,text,view);
+    if(section) {
+      const url=new URL(button.web_app.url);
+      url.searchParams.set('section',section);
+      button.web_app.url=url.href;
+    }
+    return button;
+  };
+  const cabinet=[app('📊 Кабинет'),app('📅 Сегодня','today')];
+  const help=[key('🏆 Конкурс'),key('❓ Инструкция')];
+  const back=[key(keyboardBack)];
+  const keyboard:Key[][]=role==='candidate'?[
+    [key('📨 Подать заявку'),key('📋 Статус заявки')],
+    [key('❓ Как это работает'),key('💰 Условия выплат')],
+  ]:role==='owner'?more?[
+    [app('📂 Журнал отчётов','reports'),app('📨 Заявки','team','applications')],
+    [app('⏳ Неактивные','team','inactivity'),app('📌 Объявление','broadcasts','announcement')],
+    [key('💰 Прибыль'),app('📈 Аналитика','analytics')],
+    [key('👀 Активность бота'),app('🛠️ Управление','operations')],
+    [app('💬 Обращения','support'),app('🕓 История действий','history')],
+    [app('⚙️ Настройки','settings'),key('🧩 Проверить темы')],help,back,
+  ]:[
+    [app('📋 Проверить отчёты','review'),app('📣 Рассылки','broadcasts')],
+    [app('💳 Выплаты','payments'),app('👥 Заместители','team')],
+    cabinet,[key(keyboardMore)],
+  ]:more?[
+    [key('💬 Отчёт в чате'),key('📂 Список в чате')],
+    [app('📈 Моя статистика','analytics'),key('💰 Условия выплат')],
+    help,...(reviewer?[[app('🔍 Проверка команды','reviewer')]]:[]),back,
+  ]:[
+    [app('📝 Подать отчёт','construction'),app('📋 Мои отчёты','reports')],
+    [app('💳 Мои выплаты','payments'),app('🏦 Мой счёт','profile')],
+    cabinet,[...(training?[app(training.step>0?'🎓 Продолжить обучение':'🎓 Пройти обучение','training')]:[]),key(keyboardMore)],
+  ];
+  return {
+    text:role==='candidate'?candidateMenu().text:memberMenu(publicUrl,role,more).text,
+    reply_markup:{keyboard,resize_keyboard:true,one_time_keyboard:false,is_persistent:false},
+  };
+}

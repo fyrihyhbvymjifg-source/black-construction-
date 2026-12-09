@@ -7,7 +7,7 @@ import { effectiveRates } from './rates.js';
 import { operationSettings } from './operations.js';
 import { decideApplication } from './features.js';
 import type { TelegramCall, Update } from './bot.js';
-import { backToMenu, candidateMenu, showBotScreen } from './bot-menu.js';
+import { backToMenu, replyMenu, showBotScreen } from './bot-menu.js';
 
 type Draft={nickname?:string;experience?:string;availability?:string;kind?:Kind;account?:string;cooldown?:string;photos?:TelegramPhoto[];requestId?:string;questions?:string[];answers?:string[];standardQuestions?:boolean};
 const keyboard=(buttons:{text:string;callback_data:string}[][])=>({inline_keyboard:buttons});
@@ -19,7 +19,9 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,publicUr
   if(!user || chat?.type!=='private') return false;
   const text=(msg?.text??'').trim();
   const cmd=text.split(/\s/)[0].split('@')[0].toLowerCase().replaceAll('ё','е');
-  const action=cb?.data??'';
+  const action=cb?.data??({
+    '/заявка':'apply','/статусзаявки':'guide:status','/каквступить':'guide:how','/условиявыплат':'guide:pay',
+  } as Record<string,string>)[cmd]??'';
   if(action.startsWith('training:') || cmd==='/примеротчета') {
     const training:Record<string,{text:string;next?:string;label?:string}>={
       start:{text:'🧪 Учебный отчёт · 1/4\n\nРабочий журнал здесь не меняется. Начнём со средней стройки и учебного счёта DEMO-001.',next:'startPhotos',label:'Перейти к скриншотам'},
@@ -116,8 +118,13 @@ export async function chatFlow(pool:Pool,send:TelegramCall,owner:string,publicUr
       }
       if(unknownStart || action==='apply') {
         const pending=(await db.query("SELECT 1 FROM applications WHERE telegram_id=$1 AND status='pending'",[String(user)])).rowCount;
-        if(pending) {await say('Твоя заявка уже у владельца. Решение придёт сюда. Пока можешь прочитать /help — как подавать отчёты и получать выплаты.');return;}
-        if(unknownStart) {await showBotScreen(send,user,candidateMenu());return;}
+        if(pending) {
+          const message='Твоя заявка уже у владельца. Решение придёт сюда.';
+          if(unknownStart) await send('sendMessage',{chat_id:user,...replyMenu(publicUrl,'candidate'),text:message});
+          else await say(message);
+          return;
+        }
+        if(unknownStart) {await send('sendMessage',{chat_id:user,...replyMenu(publicUrl,'candidate')});return;}
         if(actor) {await say('У тебя уже есть доступ. Нажми /start.');return;}
         const {questions,standardApplicationQuestions}=operationSettings.parse((await company(db)).operations);
         await save('application','nickname',{questions,answers:[],standardQuestions:standardApplicationQuestions});await say('Какой у тебя игровой ник? Напиши Nick_Name (до 40 символов).\n/отмена — выйти');return;

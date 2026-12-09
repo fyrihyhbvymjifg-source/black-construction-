@@ -141,6 +141,7 @@ function ReportDeputyFilter({selected,change}:{selected:string;change:(id:string
 
 function App() {
   const [page,setPage] = useState<Page>(()=>initialView==='review'?'reports':links.find(link=>link.id===initialView)?.id ?? 'overview');
+  const [linkedSection,setLinkedSection]=useState(initialParams.get('section'));
   const [data,setData] = useState<Dashboard>();
   const [issue,setIssue] = useState('');
   const [period,setPeriod] = useState(7);
@@ -316,6 +317,7 @@ function App() {
     else setTaking(true);
   }
   function go(next:Page, initial:Status|'all'='all') {
+    setLinkedSection(null);
     setArchiveMonth('');setDeferred(false);setUnpaid(false);setReportDeputy('');
     setLinkedReport(null);
     setSearch('');setSearchQuery('');setKind('all');setReportPage(0);setFilter(initial);setPage(next);setDrawer(false);
@@ -413,11 +415,11 @@ function App() {
           {data && tab.id==='today' && <TodayPage data={data} navigate={go} openReport={openReportById} take={openConstructionReport}/>}
           {data?.actor.reviewer && tab.id==='reviewer' && <ReviewQueue timezone={timezone} select={setReport}/>}
           {data && tab.id==='payments' && <Payments data={data} select={setReport} refresh={refresh} page={reportPage} setPage={setReportPage}/>}
-          {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify} previewTraining={()=>setTraining('preview')}/>}
+          {data && owner && tab.id==='team' && <Team timezone={timezone} notify={notify} previewTraining={()=>setTraining('preview')} section={linkedSection}/>}
           {data && owner && tab.id==='history' && <History timezone={timezone}/>}
           {data && owner && tab.id==='settings' && <SettingsPage refresh={refresh}/>}
           {data && owner && tab.id==='operations' && <OperationsPage data={data}/>}
-          {data && owner && tab.id==='broadcasts' && <BroadcastCenter timezone={timezone} refresh={()=>void refresh()}/>}
+          {data && owner && tab.id==='broadcasts' && <BroadcastCenter timezone={timezone} refresh={()=>void refresh()} section={linkedSection}/>}
           {data && owner && tab.id==='support' && <SupportInbox timezone={timezone} initialTicket={initialParams.get('ticket')}/>}
           </Suspense>
         </motion.div>
