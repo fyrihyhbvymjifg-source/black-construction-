@@ -31,6 +31,75 @@ async function fits(page: Page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth));
 }
 
+test('KRISTVAVE показывает разные кабинеты и вводит отчёт с выбранного объекта',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'North_Builder',weeklyNorm:5})).status,200);
+  const screenshots=process.env.BC_DESIGN_SCREENSHOTS;
+  for(const [days,kind,start,end] of [[4,'medium','#b36752','#9d3acd'],[2,'high','#bc6ffa','#2546ab'],[0,'high','#5a94db','#dcb775']] as const) {
+    const saved=await app.call('/reports/complete',deputy,'POST',await form({
+      requestId:randomUUID(),kind,account:'BANK-55',cooldown:'18:30',
+    },{start,end}));
+    assert.equal(saved.status,200);
+    const {id}=await saved.json();
+    assert.equal((await app.call('/reports/'+id+'/review',owner,'POST',{version:1,decision:'approved'})).status,200);
+    if(days) await app.pool.query("UPDATE reports SET approved_at=now()-$2::int*interval '1 day' WHERE id=$1",[id,days]);
+  }
+  const phone={...devices['iPhone 13'],viewport:{width:390,height:844}};
+  const mobile=await browser.newContext(phone);
+  const {page,errors}=await open(mobile,app.url,deputy);
+  const bottom=page.getByRole('navigation',{name:'Быстрая навигация'});
+  await page.getByRole('heading',{name:'Обзор',exact:true}).waitFor();
+  assert.deepEqual(await bottom.getByRole('button').allTextContents(),['Обзор','Сегодня','Отчёты','Выплаты','Меню']);
+  const sites=page.getByRole('region',{name:'Подача отчёта о стройке'});
+  await sites.locator('img').evaluateAll(async images=>{for(const image of images) await (image as HTMLImageElement).decode();});
+  await fits(page);
+  if(screenshots) await page.screenshot({path:screenshots+'/deputy-mobile.png',animations:'disabled',scale:'css'});
+  await sites.getByRole('button',{name:/Высокая стройка/}).click();
+  const dialog=page.getByRole('dialog',{name:'Отчёт о стройке'});
+  await dialog.getByRole('heading',{name:'Тип стройки'}).waitFor();
+  assert.equal(await dialog.getByRole('button',{name:/Высокая стройка/}).getAttribute('aria-pressed'),'true');
+  await dialog.locator('.construction-type img').evaluateAll(async images=>{for(const image of images) await (image as HTMLImageElement).decode();});
+  if(screenshots) await page.screenshot({path:screenshots+'/report-mobile.png',animations:'disabled',scale:'css'});
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
+  await dialog.getByLabel('Игровой банковский счёт').fill('BANK-55');
+  await dialog.getByRole('button',{name:'Далее',exact:true}).click();
+  await dialog.getByText('Примеры двух скриншотов',{exact:true}).click();
+  const examples=dialog.locator('.evidence-example');
+  assert.equal(await examples.count(),2);
+  await examples.locator('img').evaluateAll(async images=>{for(const image of images) await (image as HTMLImageElement).decode();});
+  await examples.nth(0).getByText('16:36:56',{exact:true}).waitFor();
+  await examples.nth(1).getByText('16:59:01',{exact:true}).waitFor();
+  if(screenshots) await page.screenshot({path:screenshots+'/report-example-mobile.png',animations:'disabled',scale:'css'});
+  await dialog.getByRole('button',{name:/Увеличить пример · 2/}).click();
+  const enlarged=page.getByRole('dialog',{name:'2. Завершение стройки',exact:true});
+  await enlarged.getByText('Строительство завершено. Строительная компания выполнила заказ.',{exact:true}).waitFor();
+  await enlarged.getByRole('button',{name:'Закрыть'}).click();
+  await dialog.getByText('Прикреплено 0 из 2',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+
+  await page.goto(app.url+'?view=analytics');
+  await page.getByRole('heading',{name:'Моя статистика'}).waitFor();
+  assert.equal(await page.getByText('Прибыль владельца',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Казна компании',{exact:true}).count(),0);
+  assert.deepEqual(errors,[]);
+
+  const desktop=await browser.newContext({viewport:{width:1440,height:1000}});
+  const {page:ownerPage,errors:ownerErrors}=await open(desktop,app.url,owner);
+  await ownerPage.getByRole('heading',{name:'Финансовый обзор'}).waitFor();
+  const menu=ownerPage.getByRole('navigation',{name:'Главное меню'});
+  await menu.getByRole('button',{name:'Рассылки',exact:true}).waitFor();
+  const ownerMobile=await browser.newContext(phone);
+  const {page:ownerPhone}=await open(ownerMobile,app.url,owner);
+  await ownerPhone.getByRole('heading',{name:'Финансовый обзор'}).waitFor();
+  await ownerPhone.evaluate(()=>document.fonts.ready);
+  if(screenshots) {
+    await ownerPhone.screenshot({path:screenshots+'/owner-mobile.png',animations:'disabled',scale:'css'});
+    await ownerPage.screenshot({path:screenshots+'/owner-desktop.png',animations:'disabled',scale:'css'});
+  }
+  await fits(ownerPhone);
+  assert.deepEqual(ownerErrors,[]);
+});
+
 test('Назначенное после принятия обучение сохраняет прогресс и исчезает после прохождения',async t=>{
   const {app,browser}=await setupBrowser(t);
   await app.pool.query('INSERT INTO applications(id,telegram_id,nickname,experience,availability) VALUES($1,$2,$3,$4,$5)',
@@ -76,11 +145,12 @@ test('Назначенное после принятия обучение сох
 test('Отдельное меню рассылок и закреплённое объявление работают с телефона',async t=>{
   const {app,browser}=await setupBrowser(t);
   assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Mobile_Builder',weeklyNorm:2})).status,200);
-  const mobile=await browser.newContext({...devices['iPhone 13']});
+  const mobile=await browser.newContext({...devices['iPhone 13'],viewport:{width:360,height:800}});
   const {page,errors}=await open(mobile,app.url,owner);
   await page.getByRole('button',{name:'Меню',exact:true}).click();
   await page.getByRole('navigation',{name:'Главное меню'}).getByRole('button',{name:'Рассылки',exact:true}).click();
   await page.getByLabel('Шаблон сообщения').selectOption({label:'Нужен заместитель'});
+  await fits(page);
   const message=page.getByRole('textbox',{name:'Сообщение',exact:true});
   assert.match(await message.inputValue(),/Кто сможет взять стройку/);
   await message.fill('Нужен заместитель на вечер');
@@ -251,6 +321,7 @@ test('Веб-интерфейс: кабинет владельца, мобиль
     });
     await finance.getByRole('button',{name:'Закрыть'}).click();
   }
+  await ownerPage.getByText('Команда и результаты',{exact:true}).click();
   await navigation(ownerPage,true,'Заместители');
   await ownerPage.getByRole('button',{name:'Добавить',exact:true}).click();
   let dialog = ownerPage.getByRole('dialog');
@@ -315,7 +386,7 @@ test('Публичный экран: desktop и Android, навигация и �
   for (const [index,options] of [{viewport:{width:1440,height:1000}},devices['Pixel 7']].entries()) {
     const context = await browser.newContext(options);
     const {page,errors} = await open(context,app.url);
-    await page.getByRole('heading',{name:'BLACK CONSTRUCTION'}).waitFor();
+    await page.getByRole('heading',{name:'KRISTVAVE'}).waitFor();
     assert.equal(await page.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'https://t.me/BlackConstructionManagerBot');
     await fits(page);
     if (process.env.BC_SCREENSHOT_PREFIX) await page.screenshot({path:process.env.BC_SCREENSHOT_PREFIX+index+'.png'});
@@ -340,7 +411,7 @@ test('Заместитель продолжает старый черновик 
 
   const context = await browser.newContext({...devices['iPhone 13']});
   const {page,errors} = await open(context,app.url,deputy);
-  await page.getByRole('button',{name:'Продолжить отчёт Черновик стройки'}).click();
+  await page.getByRole('button',{name:'Продолжить отчёт',exact:true}).click();
   const dialog = page.getByRole('dialog',{name:'Отчёт о стройке'});
   await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
   await navigation(page,false,'Отчёты');
@@ -406,7 +477,7 @@ test('Конкурс на телефоне, призы, проверка /time �
 
   const mobile=await browser.newContext({...devices['iPhone 13']});
   const {page,errors}=await open(mobile,app.url,deputy);
-  await page.getByRole('button',{name:/Конкурс команды Баллы/}).click();
+  await page.locator('.quick-actions').getByRole('button',{name:/Конкурс команды/}).click();
   await page.getByRole('heading',{name:'Строительный кубок'}).waitFor();
   await page.getByRole('heading',{name:'Призовой фонд'}).waitFor();
   await page.getByRole('heading',{name:'Мой результат'}).waitFor();
@@ -630,7 +701,7 @@ test('Заставка появляется до загрузки кабинет
   });
   const {page,errors}=await open(context,app.url,owner);
   const startup=page.locator('#startup');
-  await startup.getByText('Загружаем кабинет BLACK CONSTRUCTION…',{exact:true}).waitFor();
+  await startup.getByText('Загружаем кабинет KRISTVAVE…',{exact:true}).waitFor();
   assert.equal(await startup.locator('.startup-hoist').evaluate(node=>getComputedStyle(node,'::before').animationName),'startup-lift');
   await fits(page);
   const bay=await startup.locator('.startup-bay').boundingBox();

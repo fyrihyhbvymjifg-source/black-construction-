@@ -3,66 +3,66 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#10121a" />
-  <title>BLACK CONSTRUCTION</title>
+  <meta name="theme-color" content="#0e101b" />
+  <title>KRISTVAVE</title>
   <style>
     #startup {
       box-sizing:border-box; position:fixed; inset:0; z-index:100; display:grid; grid-template-columns:minmax(0,1fr); place-items:center;
-      padding:16px; overflow:auto; background:#10121a; color:#f0f3f5;
+      padding:16px; overflow:auto; background:#0e101b; color:#f0f3f5;
       font-family:system-ui,sans-serif;
     }
     #startup * { box-sizing:border-box; }
     .startup-bay {
-      width:min(100%,480px); padding:14px; border:1px solid #526148; border-radius:20px;
-      background:radial-gradient(ellipse at 68% 32%,#29352e,transparent 71%),#151c26;
+      width:min(100%,480px); padding:14px; border:1px solid #675480; border-radius:20px;
+      background:radial-gradient(ellipse at 68% 32%,#32264c,transparent 71%),#1b1e2d;
       box-shadow:0 25px 85px #05070c9e;
     }
     .startup-scene {
       position:relative; isolation:isolate; overflow:hidden; width:100%; min-height:170px; aspect-ratio:2.05;
-      border:1px solid #374b42; border-radius:11px;
-      background:repeating-linear-gradient(90deg,transparent 0 23px,#acdab312 23px 24px),
-        repeating-linear-gradient(0deg,transparent 0 23px,#acdab312 23px 24px),#101922;
+      border:1px solid #4a3e62; border-radius:11px;
+      background:repeating-linear-gradient(90deg,transparent 0 23px,#b99af416 23px 24px),
+        repeating-linear-gradient(0deg,transparent 0 23px,#b99af416 23px 24px),#141524;
     }
     .startup-ground {
-      position:absolute; inset:auto 0 0; height:15%; border-top:1px solid #758f61;
-      background:repeating-linear-gradient(125deg,#d3f85a12 0 9px,transparent 9px 18px),#18232b;
+      position:absolute; inset:auto 0 0; height:15%; border-top:1px solid #786397;
+      background:repeating-linear-gradient(125deg,#9159df21 0 9px,transparent 9px 18px),#1d2032;
     }
     .startup-mast,.startup-jib {
-      position:absolute; border:1px solid #8eac73;
-      background:repeating-linear-gradient(137deg,#b2cc8222 0 6px,#b2cc8270 7px 8px,#1b2b26 9px 15px);
+      position:absolute; border:1px solid #a788d9;
+      background:repeating-linear-gradient(137deg,#b99af424 0 6px,#b99af468 7px 8px,#261d3d 9px 15px);
     }
     .startup-mast { left:12%; top:13%; bottom:15%; width:7%; }
     .startup-jib { left:7%; right:9%; top:16%; height:9%; }
     .startup-jib::after {
       content:''; position:absolute; right:3%; top:-5px; width:6px; height:6px; border-radius:50%;
-      background:#e6ffa0; box-shadow:0 0 12px #d3f85a;
+      background:#e2cbff; box-shadow:0 0 12px #b99af4;
     }
     .startup-hoist {
       position:absolute; display:grid; justify-items:center; align-items:start;
       --cable:clamp(23px,9vw,45px); top:24%; right:10%; width:66%;
     }
     .startup-hoist::before {
-      content:''; height:var(--cable); width:1px; background:#c9e79d;
+      content:''; height:var(--cable); width:1px; background:#b99af4;
       animation:startup-lift .9s cubic-bezier(.2,.8,.25,1) both;
     }
     .startup-wordmark {
       position:relative; transform-origin:50% 0;
       width:100%; padding:11px 9px; display:grid; gap:4px; justify-items:center;
-      border:1px solid #8aa45f; border-radius:7px; background:#202e27; color:#f0f3f5;
+      border:1px solid #9e7ac9; border-radius:7px; background:#2c2046; color:#f0f3f5;
       font-size:clamp(17px,5vw,33px); font-weight:900; letter-spacing:.13em; line-height:1;
       box-shadow:0 7px 22px #090e1677;
       animation:startup-sway .9s cubic-bezier(.2,.8,.25,1) both;
     }
     .startup-wordmark::before {
       content:''; position:absolute; top:-5px; left:calc(50% - 4px);
-      width:8px; height:8px; border:1px solid #c9e79d; border-radius:50%; background:#1b2926;
+      width:8px; height:8px; border:1px solid #b99af4; border-radius:50%; background:#251e39;
     }
-    .startup-wordmark b { color:#d3f85a; font-size:.57em; letter-spacing:.12em; }
-    .startup-status { margin:13px 1px 9px; font-size:12px; color:#d4deca; }
-    .startup-track { height:4px; overflow:hidden; border-radius:10px; background:#303d36; }
+    .startup-wordmark b { color:#b99af4; font-size:.57em; letter-spacing:.12em; }
+    .startup-status { margin:13px 1px 9px; font-size:12px; color:#d7cbe9; }
+    .startup-track { height:4px; overflow:hidden; border-radius:10px; background:#3b3151; }
     .startup-track::before {
       content:''; display:block; height:100%; width:42%; border-radius:inherit;
-      background:linear-gradient(90deg,#9bb851,#e7ff98); animation:startup-scan 1.65s ease-in-out infinite;
+      background:linear-gradient(90deg,#9159df,#d5b9fc); animation:startup-scan 1.65s ease-in-out infinite;
     }
     @keyframes startup-lift {
       from { height:calc(var(--cable) + 22px); }
@@ -88,9 +88,9 @@
     <div class="startup-bay">
       <div class="startup-scene" aria-hidden="true">
         <span class="startup-ground"></span><span class="startup-mast"></span><span class="startup-jib"></span>
-        <div class="startup-hoist"><span class="startup-wordmark">BLACK <b>CONSTRUCTION</b></span></div>
+        <div class="startup-hoist"><span class="startup-wordmark">KRISTVAVE <b>BLACK RUSSIA</b></span></div>
       </div>
-      <p class="startup-status" role="status">Загружаем кабинет BLACK CONSTRUCTION…</p>
+      <p class="startup-status" role="status">Загружаем кабинет KRISTVAVE…</p>
       <div class="startup-track" aria-hidden="true"></div>
       <noscript><p class="startup-status">Включите JavaScript, чтобы открыть кабинет.</p></noscript>
     </div>

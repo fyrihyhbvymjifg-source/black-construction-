@@ -4,15 +4,13 @@ import { api, haptic, kindLabels, rub, uploadEvidence, type Dashboard, type Kind
 import { ActionForm, motion, Notice, Photo } from './ui.js';
 import { finishDraft, readDraft, saveDraft, type ReportDraft } from './report-drafts.js';
 import { useLoad } from './resources.js';
+import { siteIllustrations } from './site-illustrations.js';
+import { EvidenceExamples } from './evidence-examples.js';
 import './construction.css';
 
 const imageTypes = 'image/png,image/jpeg,image/webp,.jpg,.jpeg';
 const steps = ['Тип стройки', 'Игровой счёт', 'Два скриншота', 'Окончание КД', 'Проверка отчёта'];
 type Refresh = (message?: string) => Promise<void>;
-
-function Crane() {
-  return <span className="tower-crane" aria-hidden="true"><i/><i/><i/><i/></span>;
-}
 
 function ConstructionFrame({ step, close, back, children }: {step:number;close:()=>void;back?:()=>void;children:ReactNode}) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -27,12 +25,12 @@ function ConstructionFrame({ step, close, back, children }: {step:number;close:(
       <header className="construction-header">
         <button type="button" className="construction-back" aria-label={back?'Предыдущий шаг':'Закрыть'} onClick={back ?? close}><ArrowLeft size={22}/></button>
         <div><h2>Отчёт о стройке</h2><p>Строительная компания Kristvave</p></div>
-        <span className="construction-count">{step}/5</span>
+        <span className="construction-count">{step}/{steps.length}</span>
       </header>
       <ol className="construction-steps" aria-label="Шаги отчёта"
         style={{'--step-progress':(step - 1) / (steps.length - 1)} as CSSProperties}>
         {steps.map((label,i)=><li key={label} aria-current={step===i+1?'step':undefined} aria-label={label}
-          className={step>i+1?'done':step===i+1?'current':''}>{step>i+1?<Check size={15}/>:i+1}</li>)}
+          className={step>i+1?'done':step===i+1?'current':''}><span>{step>i+1?<Check size={15}/>:i+1}</span><small>{['Объект','Счёт','Фото','КД','Проверка'][i]}</small></li>)}
       </ol>
       <motion.div key={step} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}}
         transition={{duration:.26,ease:[.22,1,.36,1]}} className="construction-stage">
@@ -80,10 +78,10 @@ function RevisionFeedback({id,version}:{id:string;version:number}) {
   </Notice>)}</>;
 }
 
-export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;report?:Report;close:()=>void;refresh:Refresh}) {
+export function TakeDialog({ data, report, initialKind, close, refresh }: {data:Dashboard;report?:Report;initialKind?:Kind;close:()=>void;refresh:Refresh}) {
   const draftKey=data.actor.id+':'+(report?.id??'new');
   const [draft,setDraft]=useState<ReportDraft>(()=>({
-    requestId:crypto.randomUUID(),reportVersion:report?.version,step:1,kind:report?.kind??'medium',
+    requestId:crypto.randomUUID(),reportVersion:report?.version,step:1,kind:report?.kind??initialKind??'medium',
     account:report?.account??data.profile?.account??'',cooldown:report?.cooldown??'',assignment:'',photos:{},
   }));
   const current=useRef(draft);
@@ -202,9 +200,11 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
         </select>
       </label>}
       <div className="construction-types">
-        {(['high','medium'] as const).map(item=><button type="button" key={item} onClick={()=>void update({kind:item})}
-          aria-pressed={kind===item} className={kind===item?'selected':''}>
-          <Crane/><strong>{kindLabels[item]} стройка</strong><span>Доход: {rub(data.rates[item].revenue)}</span><span>Премия: {rub(data.rates[item].premium)}</span>
+        {(['high','medium'] as const).map(item=><button type="button" key={item} onClick={()=>{haptic('light');void update({kind:item});}}
+          aria-pressed={kind===item} className={'construction-type'+(kind===item?' selected':'')}>
+          <img src={siteIllustrations[item]} alt="" decoding="async"/>
+          <span className="construction-selected" aria-hidden="true">{kind===item&&<Check size={15}/>}</span>
+          <span className="construction-type-copy"><strong>{kindLabels[item]} стройка</strong><small>Премия {rub(data.rates[item].premium)}</small></span>
         </button>)}
       </div>
       {report&&kind!==report.kind&&<p className="construction-hint">Премия изменится с {rub(report.quoted_rates?.premium??data.rates[report.kind].premium)} до {rub(data.rates[kind].premium)}.</p>}
@@ -224,6 +224,9 @@ export function TakeDialog({ data, report, close, refresh }: {data:Dashboard;rep
       changeStep(4);
     }}>
       <p className="construction-hint">Добавьте оба скриншота. Они сохранятся на устройстве вместе с черновиком.</p>
+      <details className="construction-location"><summary>Примеры двух скриншотов</summary>
+        <EvidenceExamples/>
+      </details>
       <p className="muted" role="status">Прикреплено {Number(Boolean(first||report))+Number(Boolean(second||report?.has_end))} из 2</p>
       {fileError&&<Notice>{fileError}</Notice>}
       <div className="construction-pickers">

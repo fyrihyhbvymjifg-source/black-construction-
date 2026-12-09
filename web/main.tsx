@@ -5,17 +5,19 @@ import './style.css';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
-import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, Building2, CalendarDays, ChevronRight, ClipboardList, Clock3, Gauge, LockKeyhole, Menu,
-  GraduationCap, Megaphone, Search, Send, Settings2, Trophy, Users, Wallet, X } from 'lucide-react';
-import { ApiError, api, botUrl, haptic, initData, labels, rub, telegram, type Dashboard, type Report, type Status, type TrainingAssignment } from './api.js';
+import { ArrowRight, ArrowUpRight, BarChart3, Bell, Bug, CalendarDays, ChevronDown, ChevronRight, ClipboardList, Clock3, House, LockKeyhole, Menu,
+  Megaphone, Search, Send, Settings2, Trophy, Users, Wallet, X } from 'lucide-react';
+import { ApiError, api, botUrl, haptic, initData, labels, telegram, type Dashboard, type Kind, type Report, type Status, type TrainingAssignment } from './api.js';
 import { AnimatePresence, Empty, Logo, Modal, motion, Notice, Pagination, Panel, ReportList } from './ui.js';
 import { Overview } from './overview.js';
 import { AnnouncementCard } from './announcement.js';
 import { ScenicHero } from './scenic-hero.js';
+import { CabinetProfile, DeputySites } from './cabinet-header.js';
 import './operations.css';
 import './contest.css';
 import './upgrade.css';
 import './workspace.css';
+import './kristvave.css';
 
 const AnalyticsPage = lazy(() => import('./pages.js').then(module => ({default:module.AnalyticsPage})));
 const History = lazy(() => import('./pages.js').then(module => ({default:module.History})));
@@ -47,13 +49,13 @@ function StartupReady() {
 }
 
 const links = [
-  { id:'overview', label:'Обзор', icon:Gauge, main:true },
-  { id:'reports', label:'Отчёты', icon:ClipboardList, main:true },
-  { id:'team', label:'Заместители', icon:Users, main:true, owner:true },
-  { id:'payments', label:'Выплаты', icon:Wallet, main:true },
-  { id:'broadcasts', label:'Рассылки', icon:Megaphone, main:true, owner:true },
-  { id:'profile', label:'Мой профиль', icon:Users, deputy:true },
+  { id:'overview', label:'Обзор', icon:House },
   { id:'today', label:'Сегодня', icon:CalendarDays },
+  { id:'reports', label:'Отчёты', icon:ClipboardList },
+  { id:'payments', label:'Выплаты', icon:Wallet },
+  { id:'team', label:'Заместители', icon:Users, owner:true },
+  { id:'broadcasts', label:'Рассылки', icon:Megaphone, owner:true },
+  { id:'profile', label:'Мой профиль', icon:Users, deputy:true },
   { id:'analytics', label:'Аналитика', icon:BarChart3 },
   { id:'contest', label:'Конкурс команды', icon:Trophy },
   { id:'history', label:'История действий', icon:Clock3, owner:true },
@@ -63,6 +65,12 @@ const links = [
   { id:'settings', label:'Настройки', icon:Settings2, owner:true },
 ] as const;
 type Page = typeof links[number]['id'];
+const primaryNavigation:Page[]=['overview','today','reports','payments'];
+const navigationGroups:{label:string;pages:Page[]}[]=[
+  {label:'Работа',pages:[...primaryNavigation,'broadcasts','reviewer']},
+  {label:'Команда и результаты',pages:['team','analytics','contest','profile']},
+  {label:'Управление',pages:['operations','support','history','settings']},
+];
 const initialParams = new URLSearchParams(location.search);
 const initialView = initialParams.get('view');
 const publicSections = [
@@ -79,22 +87,25 @@ function Shortcuts({data,navigate,openConstruction}:{data:Dashboard;navigate:(pa
       const saved=JSON.parse(localStorage.getItem(storageKey)??'null');
       if(Array.isArray(saved)) return saved.filter(item=>typeof item==='string');
     } catch { /* Storage is optional in private webviews. */ }
-    return ['reports','analytics','contest'];
+    return owner?['reports','payments','broadcasts','team','analytics','contest']:['analytics','contest','profile'];
   });
   const [customize,setCustomize]=useState(false);
   const actions=[
     {id:'reports',icon:ClipboardList,label:owner?'На проверке':data.active?'Продолжить отчёт':'Подать отчёт',
       note:owner?data.reviewCount+' отчётов':data.active?'Черновик стройки':'Два скриншота и форма',run:()=>owner?navigate('reports','submitted'):openConstruction()},
-    {id:'analytics',icon:BarChart3,label:'Аналитика',note:'Доходы и результаты',run:()=>navigate('analytics')},
+    {id:'analytics',icon:BarChart3,label:owner?'Аналитика':'Моя аналитика',note:owner?'Доходы и результаты':'Мои результаты',run:()=>navigate('analytics')},
     {id:'contest',icon:Trophy,label:'Конкурс команды',note:'Баллы и таблица участников',run:()=>navigate('contest')},
     {id:'today',icon:CalendarDays,label:'Сегодня',note:'Задачи и дедлайны',run:()=>navigate('today')},
     {id:'payments',icon:Wallet,label:'Выплаты',note:'Начисления и переводы',run:()=>navigate('payments')},
+    ...(owner?[{id:'broadcasts',icon:Megaphone,label:'Рассылки',note:'Уведомления команде',run:()=>navigate('broadcasts')},
+      {id:'team',icon:Users,label:'Заместители',note:'Профили и заявки',run:()=>navigate('team')}]:[]),
     owner?{id:'operations',icon:Settings2,label:'Управление',note:'Команда и активность',run:()=>navigate('operations')}:
       {id:'profile',icon:Users,label:'Мой счёт',note:'Личный кабинет',run:()=>navigate('profile')},
   ];
-  return <div><div className="quick-actions">{actions.filter(item=>picked.includes(item.id)).map(item=><button key={item.id}
-    className={item.id==='contest'?'contest-shortcut':undefined} onClick={item.run}><item.icon size={20}/><span>{item.label}<small>{item.note}</small></span><ChevronRight size={16}/></button>)}</div>
-    <button className="text-button shortcut-settings" onClick={()=>setCustomize(true)}>Настроить быстрые действия</button>
+  return <section className="shortcut-section"><div className="shortcut-header"><h2>Быстрые действия</h2>
+    <button className="icon-btn shortcut-settings" aria-label="Настроить быстрые действия" onClick={()=>setCustomize(true)}><Settings2 size={17}/></button>
+    </div><div className="quick-actions">{actions.filter(item=>picked.includes(item.id)).map(item=><button key={item.id}
+    className={'shortcut-'+item.id} onClick={item.run}><item.icon size={20}/><span>{item.label}<small>{item.note}</small></span><ChevronRight size={16}/></button>)}</div>
     {customize&&<Modal title="Быстрые действия" close={()=>setCustomize(false)}><div className="ops-rows">{actions.map(item=><label key={item.id} className="checkbox">
       <input type="checkbox" checked={picked.includes(item.id)} onChange={event=>{
         const next=event.target.checked?[...picked,item.id]:picked.filter(value=>value!==item.id);
@@ -102,7 +113,7 @@ function Shortcuts({data,navigate,openConstruction}:{data:Dashboard;navigate:(pa
         try {localStorage.setItem(storageKey,JSON.stringify(next));} catch { /* The choices remain active until reload. */ }
       }}/> {item.label}
     </label>)}</div></Modal>}
-  </div>;
+  </section>;
 }
 
 function ReportDeputyFilter({selected,change}:{selected:string;change:(id:string)=>void}) {
@@ -148,7 +159,8 @@ function App() {
     const handleMenuKey = (event:KeyboardEvent) => {
       if (event.key==='Escape') setDrawer(false);
       if (event.key!=='Tab') return;
-      const focusable = menuPane.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href]');
+      const focusable = Array.from(menuPane.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],summary')??[])
+        .filter(element=>element.getClientRects().length>0);
       if (!focusable?.length) return;
       const first=focusable[0];
       const last=focusable[focusable.length-1];
@@ -165,6 +177,7 @@ function App() {
   const [report,setReport] = useState<Report>();
   const [editingReport,setEditingReport]=useState<Report>();
   const [taking,setTaking] = useState(false);
+  const [initialKind,setInitialKind]=useState<Kind>();
   const [training,setTraining] = useState<TrainingAssignment|'preview'>();
   const [finder,setFinder]=useState(false);
   const [reportIssue,setReportIssue]=useState(false);
@@ -174,6 +187,7 @@ function App() {
   });
   const activitySession=useRef(crypto.randomUUID());
   const openConstruction = useRef(initialParams.get('flow') === 'construction');
+  const openTraining = useRef(initialView==='training');
   const [linkedReport,setLinkedReport] = useState(initialParams.get('report'));
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -216,7 +230,7 @@ function App() {
   },[query,notify]);
   useEffect(() => {
     telegram?.ready(); telegram?.expand();
-    telegram?.setHeaderColor?.('#10121a');telegram?.setBackgroundColor?.('#10121a');
+    telegram?.setHeaderColor?.('#0E101B');telegram?.setBackgroundColor?.('#0E101B');
   },[]);
   useEffect(() => {
     void refresh();
@@ -239,6 +253,12 @@ function App() {
     if (data.actor.role !== 'deputy') return;
     if (data.active) setReport(data.active);
     else setTaking(true);
+  },[data]);
+  useEffect(()=>{
+    if(!data||!openTraining.current) return;
+    openTraining.current=false;
+    const assigned=data.profile?.training;
+    if(assigned&&!assigned.completed_at)setTraining(assigned);
   },[data]);
 
   const actorId = data?.actor.id;
@@ -264,7 +284,6 @@ function App() {
     (link.id!=='broadcasts'||Boolean(data)) &&
     (!('reviewer' in link) || Boolean(data?.actor.reviewer)));
   const tab = navigation.find(item=>item.id===page) ?? links[0];
-  const title = data?.company.name ?? 'BLACK CONSTRUCTION';
   const review = data?.reviewCount ?? 0;
   const timezone = data?.company.timezone ?? 'Europe/Moscow';
   const reportAction = data?.active ? 'Продолжить отчёт' : 'Подать отчёт';
@@ -275,6 +294,8 @@ function App() {
     void refresh();
   }
   function openConstructionReport() {
+    setInitialKind(undefined);
+    haptic('light');
     if (data?.active) setReport(data.active);
     else setTaking(true);
   }
@@ -288,8 +309,8 @@ function App() {
     try {const found=await api<Report>('/reports/'+encodeURIComponent(id));setReport(found);}
     catch(error) {notify(error instanceof Error?error.message:'Не удалось открыть отчёт.');}
   }
-  function renderNavigation(main:boolean) {
-    return navigation.filter(item=>('main' in item && item.main)===main).map(item=><button
+  function renderNavigation(pages:Page[]) {
+    return navigation.filter(item=>pages.includes(item.id)).map(item=><button
       className={'nav-link '+(tab.id===item.id?'selected':'')} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
       <item.icon size={19}/><span>{item.label}</span>{item.id==='reports' && review>0 && <b className="nav-count">{review}</b>}
     </button>);
@@ -302,8 +323,10 @@ function App() {
     <aside ref={menuPane} id="workspace-menu" className={'sidebar '+(drawerOpen?'open':'')} inert={compact&&!drawerOpen}
       role={drawerOpen?'dialog':undefined} aria-modal={drawerOpen||undefined} aria-label={drawerOpen?'Меню кабинета':undefined}>
       <div className="sidebar-brand"><Logo/><button ref={closeMenu} className="icon-btn close-drawer" onClick={()=>setDrawer(false)} aria-label="Закрыть меню"><X size={21}/></button></div>
-      <nav aria-label="Главное меню"><div className="nav-group"><p>УПРАВЛЕНИЕ</p>{renderNavigation(true)}</div>
-      <div className="nav-group"><p>КАБИНЕТ</p>{renderNavigation(false)}</div></nav>
+      <nav aria-label="Главное меню">{navigationGroups.filter(group=>navigation.some(item=>group.pages.includes(item.id))).map((group,index)=>
+        <details className="nav-group" key={group.label} open={index===0||group.pages.includes(tab.id)?true:undefined}>
+          <summary>{group.label}<ChevronDown size={15}/></summary>{renderNavigation(group.pages)}
+        </details>)}</nav>
       <div className="sidebar-bottom">
         {data&&<button className="side-telegram support-link" onClick={()=>{setDrawer(false);setReportIssue(true);}}>
           <Bug size={17}/><span>Сообщить о проблеме</span>
@@ -316,38 +339,38 @@ function App() {
     <div className="main-shell" inert={drawerOpen}>
       <header className="top"><div className="breadcrumbs"><button className="icon-btn mobile-brand" onClick={()=>setDrawer(true)} aria-label="Открыть меню" aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={23}/></button>
         <span className="breadcrumb-root">Рабочее пространство</span><ChevronRight size={14} className="breadcrumb-root"/><strong>{tab.label}</strong></div>
+        <div className="mobile-wordmark"><Logo compact/></div>
         <div className="top-tools"><span className="calendar"><CalendarDays size={16}/>{new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:timezone}).format(new Date())}</span>
           {data&&<button className="icon-btn" aria-label="Поиск по кабинету" onClick={()=>setFinder(true)}><Search size={19}/></button>}
           <button className="icon-btn bell" aria-label="Отчёты на проверке" onClick={()=>go('reports','submitted')}><Bell size={19}/>{review>0&&<i/>}</button></div>
       </header>
       <main className="content">
-        {tab.id==='overview' ? <ScenicHero workspace={Boolean(data)}><div className="hero-inner">
-          <div className="hero-account"><span aria-hidden="true"/>{data ? (owner ? 'Кабинет владельца' : 'Кабинет заместителя') : 'BLACK RUSSIA · TELEGRAM MINI APP'}</div>
-          <h1>{title==='BLACK CONSTRUCTION' ? <>BLACK <em>CONSTRUCTION</em></> : title}</h1>
-          <p>{data ? 'Строительная компания Kristvave' : 'Отчёты, выплаты и аналитика строительной компании в одном Telegram-кабинете.'}</p>
-          {data ? <div className="hero-entry-actions">
-            <button className="primary hero-action" onClick={()=>owner?go('reports','submitted'):openConstructionReport()}>
-              {owner?<ClipboardList size={17}/>:<Building2 size={17}/>} {owner?'Проверить отчёты':reportAction} <ArrowRight size={16}/>
-            </button>
-            <button className="secondary hero-action" onClick={()=>go('today')}><CalendarDays size={17}/> Сегодня</button>
-            {assignedTraining&&<button className="secondary hero-action" onClick={()=>setTraining(assignedTraining)}>
-              <GraduationCap size={17}/> {assignedTraining.step>0?'Продолжить обучение':'Пройти обучение'}
-            </button>}
-          </div> : <div className="hero-entry-actions"><a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>
-            <a className="secondary hero-action" href="?demo=1">Посмотреть демо</a></div>}
-        </div>{data&&<div className="hero-summary">
-          <button onClick={()=>go('reports','submitted')}><ClipboardList size={18}/><span><small>На проверке</small><strong>{review}</strong></span><ChevronRight size={16}/></button>
-          <button onClick={()=>go('payments')}><Wallet size={18}/><span><small>{owner?'К выплате':'Ожидает выплаты'}</small><strong>{rub(Number(data.total.accrued)-Number(data.total.paid))}</strong></span><ChevronRight size={16}/></button>
-        </div>}</ScenicHero> : <div className="page-title"><tab.icon size={27}/><h1>{tab.label}</h1></div>}
+        {tab.id==='overview'&&data&&<div className="cabinet-opening">
+          <CabinetProfile data={data} open={()=>go(owner?'team':'profile')}/>
+          <div className="cabinet-title"><h1>Обзор</h1><p>{owner?'Ключевые показатели компании':'Ваши стройки, премии и отчёты'}</p></div>
+          {data.announcement&&<AnnouncementCard item={data.announcement} timezone={timezone} navigate={go}/>}
+          {owner?<ScenicHero workspace><div className="hero-inner">
+            <h2>Строительная компания<br/>на BLACK RUSSIA</h2>
+            <div className="hero-entry-actions"><button className="primary hero-action" onClick={()=>go('reports','submitted')}>
+              <ClipboardList size={17}/> Проверить отчёты <ArrowRight size={16}/>
+            </button><button className="secondary hero-action" onClick={()=>go('today')}><CalendarDays size={17}/> Сегодня</button></div>
+          </div></ScenicHero>:<DeputySites data={data} openReport={openConstructionReport} choose={kind=>{openConstructionReport();setInitialKind(kind);}}
+            training={assignedTraining} openTraining={()=>{if(assignedTraining)setTraining(assignedTraining);}}/>}
+        </div>}
+        {tab.id==='overview'&&!data&&<ScenicHero><div className="hero-inner">
+          <h1>KRISTVAVE</h1><p>Строительная компания на BLACK RUSSIA</p>
+          <div className="hero-entry-actions"><a className="primary hero-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram <ArrowRight size={16}/></a>
+            <a className="secondary hero-action" href="?demo=1">Посмотреть демо</a></div>
+        </div></ScenicHero>}
+        {tab.id!=='overview'&&<div className="page-title"><tab.icon size={25}/><h1>{tab.label}</h1></div>}
         {issue && <div className="dashboard-error"><Notice>{issue}</Notice>
           <button type="button" className="secondary" onClick={()=>void refresh()}>Повторить загрузку</button></div>}
         <motion.div key={tab.id} className="page-body" initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:[.22,1,.36,1]}}>
           <Suspense fallback={<Loading/>}>
           {tab.id==='overview' && data && <>
-            {data.announcement&&<AnnouncementCard item={data.announcement} timezone={timezone} navigate={go}/>}
-            <Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>
             <div className="section-lead"><h2>{owner?'Финансовый обзор':'Мои показатели'}</h2><span className="period-label"><CalendarDays size={15}/> За всё время</span></div>
-            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} openAnalytics={()=>go('analytics')} take={openConstructionReport}/></>}
+            <Overview data={data} days={period} setDays={setPeriod} select={setReport} openReports={()=>go('reports')} openApproved={()=>go('reports','approved')} openPayments={()=>go('payments')} openAnalytics={()=>go('analytics')}
+              shortcuts={<Shortcuts key={data.actor.id} data={data} navigate={go} openConstruction={openConstructionReport}/>}/></>}
           {tab.id==='overview' && !data && <div className="public-sections">
             {publicSections.map(({id,title,note,icon:Icon})=><button className="card section-card" key={id} onClick={()=>go(id)}>
               <span className="section-card-top"><span className="metric-icon"><Icon size={20}/></span><ArrowUpRight size={19}/></span>
@@ -384,8 +407,8 @@ function App() {
         </motion.div>
       </main>
     </div>
-    <nav inert={drawerOpen} className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=> 'main' in item && item.main).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
-      <item.icon size={20}/><span>{item.id==='team'?'Команда':item.label}</span></button>)}
+    <nav inert={drawerOpen} className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=>primaryNavigation.includes(item.id)).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
+      <item.icon size={20}/><span>{item.label}</span></button>)}
       <button onClick={()=>setDrawer(!drawer)} aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={20}/><span>Меню</span></button>
     </nav>
     <Suspense fallback={<Loading/>}>
@@ -399,7 +422,7 @@ function App() {
         setReport(queue[0]);if(!queue.length)notify('Все отчёты проверены');
       }}/>)}
     {editingReport && data && <TakeDialog key={editingReport.id} report={editingReport} data={data} close={()=>setEditingReport(undefined)} refresh={refresh}/>}
-    {taking && data && <TakeDialog data={data} close={()=>setTaking(false)} refresh={refresh}/>}
+    {taking && data && <TakeDialog data={data} initialKind={initialKind} close={()=>setTaking(false)} refresh={refresh}/>}
     {finder&&data&&<GlobalSearch close={()=>setFinder(false)} select={(kind,id)=>{
       setFinder(false);
       if(kind==='report')void openReportById(id);

@@ -221,12 +221,20 @@ export function AnalyticsPage({data,days,setDays,select}: {data:Dashboard;days:n
     {!personal&&<ProfitComparison data={data}/>}
     <Panel title={personal?'Моя статистика':'Результаты компании'} subtitle={`За последние ${days} дней · по одобренным отчётам`} action={<div className="segments">{[7,30,90].map(n=><button key={n} className={n===days?'current':''} aria-pressed={n===days} onClick={()=>setDays(n)}>{n} дн.</button>)}</div>}>
       <div className="analytics-highlight"><span>{personal?'Начислено премий':'Прибыль владельца'}</span><strong>{rub(personal?premium:revenue-rent-premium)}</strong><small>{data.period.total} одобренных строек за период</small></div>
-      <dl className="details finance-details"><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rent)}</dd></div><div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-rent-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
+      <dl className="details finance-details">{!personal&&<><div><dt>Оборот</dt><dd>{rub(revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rent)}</dd></div></>}
+        <div><dt>Начислено премий</dt><dd>{rub(premium)}</dd></div><div><dt>Средняя {personal?'премия':'прибыль'} за стройку</dt><dd>{rub(data.period.total?Math.round((personal?premium:revenue-rent-premium)/data.period.total):0)}</dd></div><div><dt>Ожидает проверки сейчас</dt><dd>{data.reviewCount}</dd></div></dl>
     </Panel>
     <DailyProfit data={data}/>
     <div className="analytics"><Chart data={data} days={days} setDays={setDays}/><BuildSummary data={data}/></div>
     {!personal&&<ReportInsights data={data}/>}
-    <ActivityCalendar data={data} select={select}/><Ranking/>
-    <Panel title="Экономика строек" subtitle="Фиксированные ставки компании"><div className="rate-grid">{(['high','medium'] as const).map(kind=><div className="rate-card" key={kind}><Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details"><div><dt>Доход</dt><dd>{rub(data.rates[kind].revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(data.rates[kind].rent)}</dd></div><div><dt>Премия заму</dt><dd>{rub(data.rates[kind].premium)}</dd></div><div><dt>Прибыль владельца</dt><dd>{rub(data.rates[kind].revenue-data.rates[kind].rent-data.rates[kind].premium)}</dd></div></dl></div>)}</div></Panel>
+    <ActivityCalendar data={data} select={select}/><Ranking showProfit={!personal}/>
+    <Panel title={personal?'Премии по типам стройки':'Экономика строек'} subtitle="Фиксированные ставки компании"><div className="rate-grid">
+      {(['high','medium'] as const).map(kind=>{const rate=data.rates[kind];return <div className="rate-card" key={kind}>
+        <Building2 size={25}/><h3>{kindLabels[kind]} стройка</h3><dl className="details">
+          {!personal&&<><div><dt>Доход</dt><dd>{rub(rate.revenue)}</dd></div><div><dt>Аренда</dt><dd>{rub(rate.rent)}</dd></div></>}
+          <div><dt>Премия</dt><dd>{rub(rate.premium)}</dd></div>
+          {!personal&&<div><dt>Прибыль владельца</dt><dd>{rub(rate.revenue-rate.rent-rate.premium)}</dd></div>}
+        </dl></div>;})}
+    </div></Panel>
   </>;
 }

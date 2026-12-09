@@ -1,0 +1,25 @@
+.evidence-examples { display:grid;gap:12px;margin-top:8px;min-width:0; }
+.evidence-example { display:grid;gap:6px;min-width:0;margin:0; }
+.evidence-example figcaption { color:#eee6fc;font-weight:800;font-size:.81rem; }
+.evidence-example p,.evidence-example-instruction,.evidence-examples-note { color:var(--muted);font-size:.76rem;line-height:1.55; }
+.evidence-example-instruction { margin-top:.8rem; }
+.evidence-example-open { position:relative;display:block;width:100%;padding:0;text-align:left;border:1px solid #6d5987;
+  border-radius:11px;background:#141421; }
+.evidence-example-open:hover { border-color:var(--accent); }
+.evidence-frame { min-width:0;border-radius:10px;overflow:hidden;background:#171728; }
+.evidence-frame img { display:block;width:100%;height:auto; }
+.evidence-frame-details { display:flex;align-items:flex-start;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:3px; }
+.evidence-frame-message,.evidence-frame-time { display:flex;align-items:flex-start;gap:4px;padding:.3rem .38rem;
+  color:#fff9ff;background:#12101fee;border-radius:6px;border:1px solid #d5b9ffba;font-weight:730;font-size:clamp(.65rem,2vw,.86rem); }
+.evidence-frame-message { flex:1 1 11rem; }
+.evidence-frame-message svg { color:var(--green);margin-top:1px; }
+.evidence-frame-time { border-color:#f5ce71;color:#ffe29e;text-align:right;font-variant-numeric:tabular-nums; }
+.evidence-frame-time small { display:block;color:#f0e2ff; }
+.evidence-example-zoom { position:absolute;bottom:6px;left:6px;display:grid;place-items:center;width:30px;height:30px;
+  border-radius:8px;background:#151224ed;color:#f0e1ff; }
+.evidence-examples-note { display:flex;align-items:flex-start;gap:6px;margin:0;padding:7px;border-radius:8px;background:#28213a; }
+.evidence-examples-note svg { color:var(--accent); }
+@media (min-width:620px) {
+  .demo-cabinet .evidence-examples { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .evidence-examples-note { grid-column:1/-1; }
+}

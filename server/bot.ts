@@ -16,6 +16,11 @@ import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
 import { backToMenu, cabinetButton, candidateMenu, memberMenu, showBotScreen } from './bot-menu.js';
 
+async function hasTraining(pool:Pool,role:'owner'|'deputy',deputy:string) {
+  return role==='deputy'&&Boolean((await pool.query(
+    'SELECT 1 FROM deputy_training WHERE deputy_id=$1 AND completed_at IS NULL',[deputy])).rowCount);
+}
+
 type Payload = Record<string, unknown> | FormData;
 export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
 type Chat = { id: number; type: string };
@@ -160,7 +165,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   if (await handleOperations(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   if (await handleMemberScreen(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   const menuCallback=update.callback_query;
-  if(menuCallback?.data==='menu:home') {
+  if(menuCallback?.data==='menu:home'||menuCallback?.data==='menu:more') {
     const chat=menuCallback.message?.chat;
     if(chat?.type!=='private') {
       await send('answerCallbackQuery',{callback_query_id:menuCallback.id,text:'Откройте личный чат с ботом.',show_alert:true});
@@ -169,7 +174,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     let menu=candidateMenu();
     try {
       const actor=await actorFor(pool,{id:String(menuCallback.from.id),name:''},config.OWNER_ID);
-      menu=memberMenu(config.PUBLIC_URL,actor.role);
+      menu=memberMenu(config.PUBLIC_URL,actor.role,menuCallback.data==='menu:more',await hasTraining(pool,actor.role,actor.id));
     } catch(error) {
       if(!(error instanceof Problem)) throw error;
     }
@@ -295,7 +300,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       role = (await actorFor(pool,{id:String(msg.from.id),name:''},config.OWNER_ID)).role;
     } catch (error) {
       if (!(error instanceof Problem)) throw error;
-      await send('sendMessage',{...destination,text:`🏗 BLACK CONSTRUCTION\n\n${error.message}\nВаш Telegram ID: ${msg.from.id}`});
+      await send('sendMessage',{...destination,text:`KRISTVAVE\n\n${error.message}\nВаш Telegram ID: ${msg.from.id}`});
       return;
     }
     if (reportLink && role === 'deputy') {
@@ -304,7 +309,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       });
       return;
     }
-    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role));
+    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role,false,await hasTraining(pool,role,String(msg.from.id))));
   }
 }
 
@@ -662,7 +667,7 @@ export function startBot(pool: Pool, config: Config) {
         try {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
-            await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
+            await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Кабинет', web_app: { url: config.PUBLIC_URL } } });
             await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, {command:'reports',description:'Мои отчёты'}, { command: 'id', description: 'Узнать Telegram ID' }, { command:'contest',description:'Открыть конкурс команды' }, {command:'activity',description:'Запуски бота по пользователям'},{command:'debt',description:'Мои начисления к выплате'},{command:'totals',description:'Итоги компании'},{ command: 'setup', description: 'Подключить группу компании' }, { command:'chats',description:'Проверить и дополнить темы группы' }, { command:'topics',description:'Проверить и дополнить темы группы' }] });
             if (config.TELEGRAM_WEBHOOK) {
               await send('setWebhook', { url:new URL('/telegram/webhook',config.PUBLIC_URL).href,

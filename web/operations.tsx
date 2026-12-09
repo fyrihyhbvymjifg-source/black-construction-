@@ -120,23 +120,22 @@ function PeoplePanel({timezone}:{timezone:string}) {
   const [selected,setSelected]=useState<Person>();
   const [assignment,setAssignment]=useState<Assignment>();
   return <>
-    <Panel title="Проверяющие, бригады и график">
+    <Panel title="Проверяющие и график">
       {people.error&&<Notice>{people.error}</Notice>}
       <div className="ops-rows">{people.value?.map(person=><button type="button" className="list-row" key={person.telegram_id} onClick={()=>setSelected(person)}>
         <span className="row-label"><strong>{person.nickname}{person.reviewer?' · проверяющий':''}</strong>
-          <small>{[person.brigade,person.availability,person.trial_until?`Испытательный срок до ${person.trial_until} · ${person.trial_done}/${person.trial_goal}`:''].filter(Boolean).join(' · ')||'График не указан'}</small></span>
+          <small>{[person.availability,person.trial_until?`Испытательный срок до ${person.trial_until} · ${person.trial_done}/${person.trial_goal}`:''].filter(Boolean).join(' · ')||'График не указан'}</small></span>
         <Eye size={16}/>
       </button>)}</div>
       {selected&&<Modal title={selected.nickname} close={()=>setSelected(undefined)}>
         <ActionForm submit={async form=>{
           await api('/owner/people/'+selected.telegram_id,'PUT',{
             reviewer:form.has('reviewer'),trialUntil:String(form.get('trialUntil'))||null,trialGoal:Number(form.get('trialGoal')),
-            brigade:String(form.get('brigade')),availability:String(form.get('availability')),
+            brigade:selected.brigade,availability:String(form.get('availability')),
           });
           setSelected(undefined);people.reload();
         }}>
           <label className="checkbox"><input type="checkbox" name="reviewer" defaultChecked={selected.reviewer}/> Может проверять чужие отчёты</label>
-          <label>Бригада<input name="brigade" maxLength={40} defaultValue={selected.brigade}/></label>
           <label>Доступность<textarea name="availability" maxLength={250} defaultValue={selected.availability}/></label>
           <label>Испытательный срок до<input type="date" name="trialUntil" defaultValue={selected.trial_until??''}/></label>
           <label>Цель на испытательный срок<input type="number" name="trialGoal" min={1} max={1000} defaultValue={selected.trial_goal}/></label>

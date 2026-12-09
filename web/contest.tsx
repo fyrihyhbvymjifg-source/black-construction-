@@ -143,11 +143,5 @@ export function ContestPage({data}:{data:Dashboard}) {
         </motion.li>)}
       </ol>}
     </Panel>
-    {!!value?.brigades.length&&<Panel title="Зачёт бригад" subtitle="Состав бригад фиксируется при запуске конкурса">
-      <ol className="contest-ranking">{value.brigades.map((row,index)=><li key={row.name}>
-        <span className="contest-place">{index+1}</span><span className="row-label"><strong>{row.name}</strong></span>
-        <strong className="contest-score">{row.points} <span>б.</span></strong>
-      </li>)}</ol>
-    </Panel>}
   </>;
 }

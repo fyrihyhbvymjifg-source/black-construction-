@@ -3,6 +3,7 @@ import { ArrowLeft, BarChart3, CalendarDays, ChevronRight, ClipboardList, Wallet
 import { labels, rub } from './api.js';
 import { ScenicHero } from './scenic-hero.js';
 import { Modal, Panel, PriorityCard } from './ui.js';
+import { EvidenceExamples } from './evidence-examples.js';
 
 const sample=[
   {id:'DEMO-01',name:'Ivan_Builder',kind:'Высокая',state:'approved',premium:450000},
@@ -13,16 +14,7 @@ const pages=[{id:'overview',label:'Обзор',icon:BarChart3},{id:'today',label
 function ReportPhotoExample() {
   return <main className="demo-cabinet">
     <Panel title="Два учебных кадра" subtitle="Схема для первого отчёта. В игре сделайте собственные скриншоты.">
-      <div className="lesson-photos">
-        {[
-          {image:'/construction.webp',caption:'1. Взятие стройки в офисе',time:'18:10',detail:'На снимке видно, что стройку взяли.'},
-          {image:'/construction-night-mobile.webp',caption:'2. Завершение стройки',time:'18:28',detail:'На снимке видно, что работа завершена.'},
-        ].map(frame=><figure key={frame.caption}>
-          <div className="lesson-frame"><img src={frame.image} alt="Иллюстрация для учебного примера"/>
-            <span className="lesson-time">/time · {frame.time}</span></div>
-          <figcaption><strong>{frame.caption}</strong><p>{frame.detail} Строка /time читается на кадре.</p></figcaption>
-        </figure>)}
-      </div>
+      <EvidenceExamples/>
     </Panel>
     <a className="text-button" href="?demo=1">Открыть демо кабинета</a>
   </main>;
@@ -35,7 +27,7 @@ export function DemoCabinet() {
   return <main className="demo-cabinet">
     <a className="text-button" href="./"><ArrowLeft size={17}/> Вернуться к входу</a>
     <ScenicHero workspace><div className="hero-inner"><div className="hero-account"><span/> Демо с тестовыми данными</div>
-      <h1>BLACK <em>CONSTRUCTION</em></h1><p>Кабинет строительной компании</p>
+      <h1>KRISTVAVE</h1><p>Кабинет строительной компании</p>
       <div className="hero-entry-actions">
         <button className="primary hero-action" onClick={()=>setKind('reports')}><ClipboardList size={17}/> Проверить отчёты</button>
         <button className="secondary hero-action" onClick={()=>setKind('today')}><CalendarDays size={17}/> План на сегодня</button>

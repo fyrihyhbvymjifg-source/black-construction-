@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import { AnimatePresence, m as motion, animate, useReducedMotion } from 'motion/react';
-import { ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Building2, ChartNoAxesCombined, CircleAlert, Construction,
+import { ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Building2, ChartNoAxesCombined, CircleAlert,
   FileImage, FileText, HardHat, Layers3, X } from 'lucide-react';
 import { dt, evidence, kindLabels, labels, rub, type Dashboard, type Report } from './api.js';
 
-export function Logo() {
-  return <div className="brand"><div className="brand-mark"><Construction size={23} strokeWidth={2.2}/></div>
-    <div><strong>BLACK</strong><span>CONSTRUCTION</span></div></div>;
+export function Logo({compact=false}:{compact?:boolean}) {
+  return <div className={'brand'+(compact?' brand-compact':'')}><div className="brand-mark" aria-hidden="true"><i/><i/></div>
+    <div><strong>KRISTVAVE</strong>{!compact&&<span>Строительная компания на BLACK RUSSIA</span>}</div></div>;
 }
 export function Empty({ title, note, icon: Icon = FileText }: { title: string; note?: string; icon?: typeof FileText }) {
   return <div className="empty"><span className="empty-icon"><Icon size={20}/></span><strong>{title}</strong>{note && <span>{note}</span>}</div>;
@@ -116,7 +116,7 @@ export function BuildSummary({ data }: { data?: Dashboard }) {
       const share = count && summary?.total ? Math.round(count/summary.total*100) : 0;
       const Icon = i===0 ? Building2 : Layers3;
       return <div className="build-row" key={kind}><div className="build-row-top"><span className={'metric-icon '+(i===0?'gold':'blue')}><Icon size={18}/></span>
-        <div><strong>{kindLabels[kind]}</strong><small>{rub(rate?.revenue ?? (i===0 ? 1000000 : 500000))} за объект</small></div>
+        <div><strong>{kindLabels[kind]}</strong>{rate&&<small>{rub(data?.actor.role==='deputy'?rate.premium:rate.revenue)} за объект</small>}</div>
         <b>{count ?? '—'}</b></div>
         <div className="progress"><motion.span className={i===0?'gold-fill':'blue-fill'} initial={{width:0}} animate={{width:share+'%'}}/></div></div>;
     })}

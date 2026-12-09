@@ -89,6 +89,11 @@ test('Кнопки меню обновляют одно сообщение, вк
 
   await start(deputy);
   const home=calls.filter(call=>call.method==='sendMessage').at(-1)?.payload;
+  assert.match(String(home?.text),/^KRISTVAVE/);
+  assert.match(JSON.stringify(home?.reply_markup),/menu:more/);
+  assert.doesNotMatch(JSON.stringify(home?.reply_markup),/finance:summary|Рассылки/);
+  await tap(deputy,'menu:more');
+  assert.match(String(edited()?.text),/KRISTVAVE · Ещё/);
   await tap(deputy,'guide:report');
   assert.match(String(edited()?.text),/Как подать отчёт/);
   assert.match(JSON.stringify(edited()),/menu:home/);
@@ -104,6 +109,8 @@ test('Кнопки меню обновляют одно сообщение, вк
   assert.match(String(edited()?.text),/Конкурс/);
   for(const action of ['finance:summary','activity:today']) await tap(owner,action);
   assert.match(String(edited()?.text),/Активность/);
+  await tap(owner,'menu:more');
+  assert.match(JSON.stringify(edited()?.reply_markup),/view=team.*view=settings/);
   assert.ok(calls.filter(call=>call.method==='editMessageText').every(call=>call.payload.message_id===77));
   assert.equal(calls.filter(call=>call.method==='sendMessage').length,1);
 });

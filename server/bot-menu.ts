@@ -39,7 +39,7 @@ export async function showBotScreen(send:TelegramCall,chatId:number|string,scree
 
 export function candidateMenu():Screen {
   return {
-    text:'🏗 Строительная компания Kristvave\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',
+    text:'KRISTVAVE · Строительная компания на BLACK RUSSIA\n\nХочешь стать заместителем? Заполни короткую заявку: игровой ник, опыт и доступное время. Решение принимает владелец.',
     reply_markup:{inline_keyboard:[
       [{text:'Подать заявку на заместителя',callback_data:'apply'}],
       [{text:'Как это работает',callback_data:'guide:how'},{text:'Премии и выплаты',callback_data:'guide:pay'}],
@@ -48,25 +48,36 @@ export function candidateMenu():Screen {
   };
 }
 
-export function memberMenu(publicUrl:string,role:'owner'|'deputy'):Screen {
+export function memberMenu(publicUrl:string,role:'owner'|'deputy',more=false,training=false):Screen {
   const owner=role==='owner';
   const button=(label:string,view?:string)=>cabinetButton(publicUrl,label,view);
+  const actions:Button[][]=more
+    ? [
+      [{text:'🏆 Конкурс',callback_data:'contest:menu'},{text:'❓ Инструкция',callback_data:'guide:report'}],
+      ...(owner?[
+        [button('👥 Заместители','team'),button('⚙️ Настройки','settings')],
+        [{text:'💰 Прибыль',callback_data:'finance:summary'},button('Управление','operations')],
+        [{text:'📊 Активность бота',callback_data:'activity:today'}],
+      ]:[
+        [{text:'📋 Мои отчёты',callback_data:'desk:reports:all:0'},button('💳 Мой счёт','profile')],
+        [{text:'📝 Отчёт в чате',callback_data:'report:resume'},{text:'Условия выплат',callback_data:'guide:pay'}],
+        [button('Все отчёты','reports')],
+      ]),
+      [backToMenu],
+    ]
+    : owner?[
+      [button('📋 Проверить отчёты','review'),button('📣 Рассылки','broadcasts')],
+      [button('💳 Выплаты','payments'),button('📊 Кабинет')],
+      [{text:'Ещё',callback_data:'menu:more'}],
+    ]:[
+      [button('📝 Подать отчёт','construction')],
+      [button('📊 Кабинет'),button('💳 Мои выплаты','payments')],
+      ...(training?[[button('🎓 Пройти обучение','training')]]:[]),
+      [{text:'Ещё',callback_data:'menu:more'}],
+    ];
   return {
-    text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
-      (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии.\n\n/чаты — проверить и дополнить темы группы.'
-        : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
-    reply_markup:{inline_keyboard:[
-      [button('📊 Открыть кабинет')],
-      ...(owner ? [[button('📣 Рассылки','broadcasts')]] : []),
-      [{text:'🏆 Конкурс команды',callback_data:'contest:menu'}],
-      ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
-      ...(owner ? [[{text:'📊 Кто запускал бота',callback_data:'activity:today'},button('Управление','operations')]] : []),
-      [{text:'❓ Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
-      ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:resume'},button('💳 Мой счёт','profile')]]),
-      owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
-        : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
-      owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
-        : [{text:'📋 Мои отчёты',callback_data:'desk:reports:all:0'},button('Все отчёты','reports')],
-    ]},
+    text:more?'KRISTVAVE · Ещё\n\nВыберите раздел.'
+      :'KRISTVAVE\nСтроительная компания на BLACK RUSSIA\n\n'+(owner?'Отчёты, выплаты и связь с командой.':'Подайте отчёт или проверьте свои начисления.'),
+    reply_markup:{inline_keyboard:actions},
   };
 }

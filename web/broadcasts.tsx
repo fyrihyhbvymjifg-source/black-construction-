@@ -181,16 +181,13 @@ function BroadcastDetails({timezone,initial,members,select,reload,newDraft}:{
         <div className="broadcast-buttons">
           <button type="button" className="secondary" onClick={()=>setRecipients(null)}>Вся команда</button>
           <button type="button" className="secondary" onClick={()=>setRecipients([])}>Очистить выбор</button>
-          <label>Выбрать бригаду <select value="" onChange={event=>setRecipients(members.filter(member=>member.brigade===event.target.value).map(member=>member.telegram_id))}>
-            <option value="" disabled>Бригада</option>{[...new Set(members.map(member=>member.brigade).filter(Boolean))].map(name=><option key={name}>{name}</option>)}
-          </select></label>
         </div>
         <label>Поиск по нику <input type="search" value={search} onChange={event=>setSearch(event.target.value)}/></label>
         <div className="broadcast-member-list">{visible.map(member=><label key={member.telegram_id} className="checkbox">
           <input type="checkbox" checked={recipients===null||recipients.includes(member.telegram_id)} onChange={event=>{
             const ids=recipients??members.map(row=>row.telegram_id);
             setRecipients(event.target.checked?[...ids,member.telegram_id]:ids.filter(id=>id!==member.telegram_id));
-          }}/>{member.nickname}{member.brigade?' · '+member.brigade:''}
+          }}/>{member.nickname}
         </label>)}</div>
       </fieldset></details>
       <details className="broadcast-options" open={initial&&(options.length>0||schedule||deadline)?true:undefined}>

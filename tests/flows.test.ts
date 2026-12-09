@@ -281,8 +281,8 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   }
   assert.equal((await pool.query("SELECT count(*) FROM reports WHERE cooldown='16:52'")).rows[0].count,'1');
   for (const [user,command,expected] of [
-    [owner,'/start',/view=review.*view=payments.*view=team.*view=settings/],
-    [deputy,'/start',/flow=construction.*view=payments.*view=reports/],
+    [owner,'/start',/view=review.*view=broadcasts.*view=payments.*menu:more/],
+    [deputy,'/start',/flow=construction.*view=payments.*menu:more/],
     [deputy,'/отчет',/flow:high/],
   ] as const) {
     assert.equal((await webhook({update_id:800,message:{from:{id:user},chat:{id:user,type:'private'},text:command}})).status,204);
