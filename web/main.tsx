@@ -16,6 +16,7 @@ import './operations.css';
 import './contest.css';
 import './upgrade.css';
 import './workspace.css';
+import './black-russia.css';
 
 const AnalyticsPage = lazy(() => import('./pages.js').then(module => ({default:module.AnalyticsPage})));
 const History = lazy(() => import('./pages.js').then(module => ({default:module.History})));
@@ -174,6 +175,7 @@ function App() {
   });
   const activitySession=useRef(crypto.randomUUID());
   const openConstruction = useRef(initialParams.get('flow') === 'construction');
+  const openAssignedTraining = useRef(initialParams.get('training') === 'assigned');
   const [linkedReport,setLinkedReport] = useState(initialParams.get('report'));
   const [toast,setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -239,6 +241,13 @@ function App() {
     if (data.actor.role !== 'deputy') return;
     if (data.active) setReport(data.active);
     else setTaking(true);
+  },[data]);
+
+  useEffect(()=>{
+    if(!data || !openAssignedTraining.current) return;
+    openAssignedTraining.current=false;
+    if(data.actor.role==='deputy' && data.profile?.training && !data.profile.training.completed_at)
+      setTraining(data.profile.training);
   },[data]);
 
   const actorId = data?.actor.id;

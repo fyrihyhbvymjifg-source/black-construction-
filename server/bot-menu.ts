@@ -9,6 +9,7 @@ export const backToMenu = {text:'⬅ Назад в меню',callback_data:'menu
 export function cabinetButton(publicUrl:string,label:string,view?:string,reportId?:string) {
   const url = new URL(publicUrl);
   if(view==='construction') url.searchParams.set('flow','construction');
+  else if(view==='training') url.searchParams.set('training','assigned');
   else if(view) url.searchParams.set('view',view);
   if(reportId) url.searchParams.set('report',reportId);
   return {text:label,web_app:{url:url.href}};
@@ -48,25 +49,49 @@ export function candidateMenu():Screen {
   };
 }
 
-export function memberMenu(publicUrl:string,role:'owner'|'deputy'):Screen {
+/** The first screen stays at two actions per row, even on narrow Telegram clients. */
+export function memberMenu(publicUrl:string,role:'owner'|'deputy',hasAssignedLesson=false):Screen {
   const owner=role==='owner';
-  const button=(label:string,view?:string)=>cabinetButton(publicUrl,label,view);
+  const button=(label:string,view?:string):Button=>cabinetButton(publicUrl,label,view);
+  const rows:Button[][]=owner
+    ? [
+      [button('📋 Проверить отчёты','review'),button('📣 Рассылки','broadcasts')],
+      [button('💳 Выплаты','payments'),button('📊 Кабинет')],
+    ] : [
+      [button('📝 Подать отчёт','construction'),button('📊 Кабинет')],
+    ];
+  if(!owner && hasAssignedLesson) rows.push([button('🎓 Пройти обучение','training')]);
+  rows.push([{text:'••• Ещё',callback_data:'menu:more'}]);
   return {
-    text:'🏗 BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n' +
-      (owner ? 'Проверьте отчёты, посмотрите прибыль или откройте суммы к выплате. Чистая прибыль учитывает аренду и премии.\n\n/чаты — проверить и дополнить темы группы.'
-        : 'Подайте отчёт или проверьте свои начисления. Команда /отчёт тоже открывает форму.'),
-    reply_markup:{inline_keyboard:[
-      [button('📊 Открыть кабинет')],
-      ...(owner ? [[button('📣 Рассылки','broadcasts')]] : []),
-      [{text:'🏆 Конкурс команды',callback_data:'contest:menu'}],
-      ...(owner ? [[{text:'💰 Сколько я заработал',callback_data:'finance:summary'}]] : []),
-      ...(owner ? [[{text:'📊 Кто запускал бота',callback_data:'activity:today'},button('Управление','operations')]] : []),
-      [{text:'❓ Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
-      ...(owner ? [[button('👤 Заявки на заместителя','team')]] : [[{text:'📝 Отчёт в чате',callback_data:'report:resume'},button('💳 Мой счёт','profile')]]),
-      owner ? [button('📋 Проверить отчёты','review'),button('💳 Выплаты','payments')]
-        : [button('📝 Подать отчёт','construction'),button('💳 Мои выплаты','payments')],
-      owner ? [button('👥 Команда','team'),button('⚙️ Настройки','settings')]
-        : [{text:'📋 Мои отчёты',callback_data:'desk:reports:all:0'},button('Все отчёты','reports')],
-    ]},
+    text:'BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\n'+
+      (owner?'Проверка отчётов, рассылки и выплаты.':'Отчёты, начисления и история.'),
+    reply_markup:{inline_keyboard:rows},
+  };
+}
+
+/** Less-used routes share the same edited chat message instead of filling the chat. */
+export function memberMoreMenu(publicUrl:string,role:'owner'|'deputy'):Screen {
+  const owner=role==='owner';
+  const button=(label:string,view?:string):Button=>cabinetButton(publicUrl,label,view);
+  const rows:Button[][]=[
+    [{text:'📖 Инструкция',callback_data:'guide:report'},{text:'💰 Условия выплат',callback_data:'guide:pay'}],
+    [{text:'🏆 Конкурс',callback_data:'contest:menu'},owner?button('👥 Команда','team'):button('👤 Профиль','profile')],
+  ];
+  if(owner) {
+    rows.push(
+      [{text:'📈 Прибыль',callback_data:'finance:summary'},button('⚙️ Настройки','settings')],
+      [button('🗂 История','history'),{text:'📊 Активность',callback_data:'activity:today'}],
+      [button('📌 Сегодня','today'),button('🧰 Управление','operations')],
+    );
+  } else {
+    rows.push(
+      [{text:'🕘 История отчётов',callback_data:'desk:reports:all:0'},{text:'📝 Отчёт в чате',callback_data:'report:resume'}],
+      [button('💳 Мои выплаты','payments'),button('📋 Все отчёты','reports')],
+    );
+  }
+  rows.push([backToMenu]);
+  return {
+    text:'BLACK CONSTRUCTION\nСтроительная компания Kristvave\n\nДругие разделы',
+    reply_markup:{inline_keyboard:rows},
   };
 }

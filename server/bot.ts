@@ -14,7 +14,7 @@ import { contestAnnouncement, contestBoard, handleContest } from './contests.js'
 import { handleOperations, operationSettings, quietAt, scheduleOperations } from './operations.js';
 import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
-import { backToMenu, cabinetButton, candidateMenu, memberMenu, showBotScreen } from './bot-menu.js';
+import { backToMenu, cabinetButton, candidateMenu, memberMenu, memberMoreMenu, showBotScreen } from './bot-menu.js';
 
 type Payload = Record<string, unknown> | FormData;
 export type TelegramCall = <T>(method: string, payload: Payload) => Promise<T>;
@@ -148,6 +148,12 @@ async function sendOwnerFinance(pool:Pool,send:TelegramCall,owner:string,publicU
     reply_markup:{inline_keyboard:[[cabinetButton(publicUrl,'Прибыль по дням','analytics')],[backToMenu]]}},callback);
 }
 
+async function hasUnfinishedLesson(pool:Pool,user:string,role:'owner'|'deputy') {
+  if(role==='owner') return false;
+  const assignment=await pool.query('SELECT 1 FROM deputy_training WHERE deputy_id=$1 AND completed_at IS NULL',[user]);
+  return Boolean(assignment.rowCount);
+}
+
 export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<Config,'OWNER_ID'|'PUBLIC_URL'>, update: Update, download?:DownloadScreenshot) {
   const membership=update.chat_member;
   const used=membership?.invite_link?.invite_link;
@@ -160,16 +166,19 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
   if (await handleOperations(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   if (await handleMemberScreen(pool,send,config.OWNER_ID,config.PUBLIC_URL,update)) return;
   const menuCallback=update.callback_query;
-  if(menuCallback?.data==='menu:home') {
+  if(menuCallback?.data==='menu:home' || menuCallback?.data==='menu:more') {
     const chat=menuCallback.message?.chat;
-    if(chat?.type!=='private') {
+    if(chat?.type!=='private' || String(chat.id)!==String(menuCallback.from.id)) {
       await send('answerCallbackQuery',{callback_query_id:menuCallback.id,text:'Откройте личный чат с ботом.',show_alert:true});
       return;
     }
     let menu=candidateMenu();
     try {
       const actor=await actorFor(pool,{id:String(menuCallback.from.id),name:''},config.OWNER_ID);
-      menu=memberMenu(config.PUBLIC_URL,actor.role);
+      menu=menuCallback.data==='menu:more'
+        ? memberMoreMenu(config.PUBLIC_URL,actor.role)
+        : memberMenu(config.PUBLIC_URL,actor.role,
+            await hasUnfinishedLesson(pool,String(menuCallback.from.id),actor.role));
     } catch(error) {
       if(!(error instanceof Problem)) throw error;
     }
@@ -304,7 +313,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
       });
       return;
     }
-    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role));
+    await showBotScreen(send,msg.chat.id,memberMenu(config.PUBLIC_URL,role,await hasUnfinishedLesson(pool,String(msg.from.id),role)));
   }
 }
 
@@ -662,8 +671,8 @@ export function startBot(pool: Pool, config: Config) {
         try {
           const lock = (await connection.query('SELECT pg_try_advisory_lock(12800302) AS acquired')).rows[0].acquired;
           if (lock) {
-            await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Открыть кабинет', web_app: { url: config.PUBLIC_URL } } });
-            await send('setMyCommands', { commands: [{ command: 'start', description: 'Открыть кабинет' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, {command:'reports',description:'Мои отчёты'}, { command: 'id', description: 'Узнать Telegram ID' }, { command:'contest',description:'Открыть конкурс команды' }, {command:'activity',description:'Запуски бота по пользователям'},{command:'debt',description:'Мои начисления к выплате'},{command:'totals',description:'Итоги компании'},{ command: 'setup', description: 'Подключить группу компании' }, { command:'chats',description:'Проверить и дополнить темы группы' }, { command:'topics',description:'Проверить и дополнить темы группы' }] });
+            await send('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Кабинет', web_app: { url: config.PUBLIC_URL } } });
+            await send('setMyCommands', { commands: [{ command: 'start', description: 'Главное меню' }, { command: 'help', description: 'Подать отчёт или открыть раздел' }, {command:'reports',description:'Мои отчёты'}, { command: 'id', description: 'Узнать Telegram ID' }, { command:'contest',description:'Открыть конкурс команды' }, {command:'activity',description:'Запуски бота по пользователям'},{command:'debt',description:'Мои начисления к выплате'},{command:'totals',description:'Итоги компании'},{ command: 'setup', description: 'Подключить группу компании' }, { command:'chats',description:'Проверить и дополнить темы группы' }, { command:'topics',description:'Проверить и дополнить темы группы' }] });
             if (config.TELEGRAM_WEBHOOK) {
               await send('setWebhook', { url:new URL('/telegram/webhook',config.PUBLIC_URL).href,
               secret_token:webhookSecret(config.BOT_TOKEN), allowed_updates:['message','callback_query','chat_member'], max_connections:1 });
