@@ -4,6 +4,7 @@ import { Problem } from './auth.js';
 import type { TelegramCall, Update } from './bot.js';
 import { backToMenu, showBotScreen } from './bot-menu.js';
 import { actorFor, company, deputyDebt, summarySql, transaction } from './domain.js';
+import { queueInactivityReminders, readInactivitySettings } from './team-inactivity.js';
 
 export const operationSettings = z.object({
   reviewAfter:z.number().int().min(0).max(168).default(4),
@@ -130,6 +131,8 @@ export async function scheduleOperations(pool:Pool,owner:string,now=new Date()) 
     const settings=operationSettings.parse(state.operations);
     await db.query('DELETE FROM staged_evidence WHERE expires_at<=$1',[now]);
     if (quietAt(state.hour,settings)) return;
+    const inactivity=readInactivitySettings(state.operations);
+    if(inactivity.enabled&&state.hour>=inactivity.hour) await queueInactivityReminders(db,inactivity,now);
     if(settings.reviewAfter) await scheduleReports(db,owner,now,settings.reviewAfter,'submitted');
     if(settings.revisionAfter) await scheduleReports(db,owner,now,settings.revisionAfter,'revision');
     if(settings.weeklyDigest && state.weekday===1 && state.hour>=9) {

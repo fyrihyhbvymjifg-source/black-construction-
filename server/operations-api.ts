@@ -6,6 +6,7 @@ import { Problem } from './auth.js';
 import { actorFor, audit, company, enqueue, transaction, type Actor } from './domain.js';
 import { activityReport, operationSettings, recordActivity } from './operations.js';
 import { effectiveRates, tariffSchema } from './rates.js';
+import { inactivitySettings, listInactiveMembers, queueInactivityReminders, readInactivitySettings } from './team-inactivity.js';
 
 const id=z.uuid();
 const money=z.number().int().min(0).max(999999999);
@@ -108,7 +109,7 @@ export function registerOperations(api:Router,owner:Router,pool:Pool|null,ownerI
   owner.put('/operations',async(req,res)=>{
     const settings=operationSettings.parse(req.body);
     await change(res.locals.actor,async db=>{
-      await db.query('UPDATE company SET operations=$1',[settings]);
+      await db.query('UPDATE company SET operations=operations || $1::jsonb',[settings]);
       await audit(db,res.locals.actor.id,'Настройки управления изменены',{});
     });
     res.json({ok:true});
@@ -116,6 +117,29 @@ export function registerOperations(api:Router,owner:Router,pool:Pool|null,ownerI
   owner.get('/activity',async(req,res)=>{
     const query=z.object({day:z.iso.date().optional(),page:z.coerce.number().int().min(0).max(10000).default(0)}).parse(req.query);
     res.json(await activityReport(pool!,query.day,query.page*50));
+  });
+  owner.get('/team-inactivity',async(_req,res)=>{
+    const settings=readInactivitySettings((await company(pool!)).operations);
+    res.json({settings,members:await listInactiveMembers(pool!,settings,new Date())});
+  });
+  owner.put('/team-inactivity',async(req,res)=>{
+    const settings=inactivitySettings.parse(req.body);
+    await change(res.locals.actor,async db=>{
+      await db.query("UPDATE company SET operations=jsonb_set(operations,'{teamInactivity}',$1::jsonb)",[settings]);
+      await audit(db,res.locals.actor.id,'Настройки активности команды обновлены',settings);
+    });
+    res.json({ok:true});
+  });
+  owner.post('/team-inactivity/:deputy/remind',async(req,res)=>{
+    const deputy=member.parse(req.params.deputy);
+    const queued=await change(res.locals.actor,async db=>{
+      const settings=readInactivitySettings((await company(db)).operations);
+      if(!await queueInactivityReminders(db,settings,new Date(),deputy)) return false;
+      await audit(db,res.locals.actor.id,'Поставлено напоминание заместителю',{deputy});
+      return true;
+    });
+    if(!queued) throw new Problem(409,'Заместитель уже получил напоминание, оно в очереди или он больше не в списке.');
+    res.json({ok:true});
   });
   owner.get('/delivery',async(_req,res)=>{
     const {rows}=await pool!.query(`SELECT id,kind,attempts,available_at,delivered_at,last_error,delivery_result

@@ -104,3 +104,8 @@
   .pinned-icon { width:35px;height:35px; }
   .profit-strip > .profit-day { padding:.55rem; }
 }
+.inactive-member { display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.65rem; }
+.inactive-member .row-label { flex:1 1 11rem; }
+.inactive-member-actions { display:flex;flex-wrap:wrap;align-items:center;gap:.4rem; }
+.inactive-member-actions .form,.inactive-member-actions .form button { margin:0; }
+.inactive-member-actions .form fieldset:empty { display:none; }

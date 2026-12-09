@@ -12,6 +12,7 @@ import { actorFor, audit, company, dailyProfit, decisions, deferReview, deputyRe
 import { collectGroupReport, reportForm } from './group-reports.js';
 import { contestAnnouncement, contestBoard, handleContest } from './contests.js';
 import { handleOperations, operationSettings, quietAt, scheduleOperations } from './operations.js';
+import { listInactiveMembers, readInactivitySettings } from './team-inactivity.js';
 import { perceptualHash } from './report-tools.js';
 import { effectiveRates } from './rates.js';
 import { backToMenu, cabinetButton, candidateMenu, memberMenu, showBotScreen } from './bot-menu.js';
@@ -358,7 +359,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
       deliveryResult=await sendPrivate(send,chat,text,button)?'sent':'unreachable';
     };
     try {
-      if (['review_alert','report_overdue','team_notice','contest_deadline','decision','payout','transfer','cooldown','personal','application'].includes(event.kind)) {
+      if (['review_alert','report_overdue','team_notice','team_inactivity','contest_deadline','decision','payout','transfer','cooldown','personal','application'].includes(event.kind)) {
         const preferences=operationSettings.parse(settings.operations);
         const hour=(await db.query('SELECT extract(hour FROM now() AT TIME ZONE $1)::int AS hour',[settings.timezone])).rows[0].hour;
         if(quietAt(hour,preferences)) {
@@ -523,6 +524,15 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
             ? `💳 ${request.author_name} не получил перевод.\nСумма: ${format(request.amount)}\nСчёт: ${request.account}${request.proof_file_id?'\nСкриншот перевода есть в обращении.':''}`
             : `🛠 Новое обращение #${short(data.id)}\n${request.author_name} · ${request.screen}`;
           await privateNotice(config.OWNER_ID,message,{...button,web_app:{url:url.href}});
+        }
+      } else if(event.kind==='team_inactivity') {
+        const prefs=readInactivitySettings(settings.operations);
+        if(!event.data.automatic||prefs.enabled) {
+          const [member]=await listInactiveMembers(db,prefs,new Date(),data.deputy);
+          if(member?.since===data.since) {
+            await privateNotice(data.deputy,`🏗 Давно не было отчётов о стройке · дней без отчёта: ${member.days}.\n\nЕсли уже завершили стройку, приложите два скриншота с /time. Если пока не можете брать стройки, сообщите владельцу.`,
+              cabinetButton(config.PUBLIC_URL,'Подать отчёт','construction'));
+          }
         }
       } else if(event.kind==='team_notice') {
         if((await db.query('SELECT 1 FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL',[data.deputy])).rowCount) {

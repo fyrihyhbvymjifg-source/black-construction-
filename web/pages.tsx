@@ -5,6 +5,7 @@ import { ActivityCalendar, Applications, Bonuses, CopyValue, DebtBoard, Evidence
 import { ContestSettingsPanel } from './contest.js';
 import { ReportHistoryPanel } from './operations.js';
 import { TrainingAssignmentControl } from './training.js';
+import { TeamInactivity } from './team-inactivity.js';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Building2, Clock3, Settings2, Users, Wallet } from 'lucide-react';
 import { api, dt, kindLabels, rub, type Audit, type Dashboard, type Deputy, type Kind, type Report, type Settings } from './api.js';
@@ -118,18 +119,25 @@ function useResource<T>(path: string) {
 }
 function ResourceState({ error }: {error:string}) { return error ? <Notice>{error}</Notice> : <p className="muted" role="status">Загрузка…</p>; }
 export function Team({ timezone, notify, previewTraining }: {timezone:string;notify:(message:string)=>void;previewTraining:()=>void}) {
-  const {value,error,reload} = useResource<Deputy[]>('/owner/team');
+  const {value,error,reload:reloadTeam} = useResource<Deputy[]>('/owner/team');
+  const [revision,setRevision]=useState(0);
   const [deleting,setDeleting]=useState(false);
   const [editing,setEditing] = useState<string|null>(null);
   const [tab,setTab] = useState<'profile'|'warning'|'leave'>('profile');
   const [remove,setRemove] = useState<{table:string;id:number}|null>(null);
   const deputy = value?.find(item=>item.telegram_id===editing);
   const base = deputy && '/owner/team/'+deputy.telegram_id;
+  async function reload() {
+    await reloadTeam();
+    setRevision(current=>current+1);
+  }
   function edit(id: string) {
     setDeleting(false);setTab('profile');setRemove(null);setEditing(id);
     if(id!=='new') void reload().catch(error=>notify(error.message));
   }
-  return <><Applications timezone={timezone} onAccepted={()=>void reload()}/><Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
+  return <><Applications timezone={timezone} onAccepted={()=>void reload()}/>
+    <TeamInactivity timezone={timezone} open={edit} revision={revision}/>
+    <Panel title="Заместители" subtitle="Рейтинг по числу одобренных строек"
     action={<div className="broadcast-buttons"><button className="secondary" onClick={previewTraining}>Посмотреть обучение</button>
       <button className="primary" onClick={()=>edit('new')}>Добавить</button></div>}>
     {!value && <ResourceState error={error}/>}

@@ -31,6 +31,23 @@ async function fits(page: Page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth));
 }
 
+test('На телефоне владелец видит неактивного заместителя, напоминает и открывает профиль',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Quiet_Builder',weeklyNorm:2})).status,200);
+  await app.pool.query("UPDATE deputies SET created_at=now()-interval '10 days' WHERE telegram_id=$1",[String(deputy)]);
+  const mobile=await browser.newContext({...devices['iPhone 13'],viewport:{width:360,height:800}});
+  const {page,errors}=await open(mobile,app.url+'?view=team',owner);
+  await page.getByRole('heading',{name:'Неактивные заместители',exact:true}).waitFor();
+  await page.getByText('Quiet_Builder · дней без отчёта: 10',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Напомнить',exact:true}).click();
+  await page.getByText('Напоминание в очереди',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Открыть профиль Quiet_Builder'}).click();
+  const profile=page.getByRole('dialog',{name:'Quiet_Builder'});
+  await profile.getByRole('button',{name:'Удалить сотрудника',exact:true}).waitFor();
+  await fits(page);
+  assert.deepEqual(errors,[]);
+});
+
 test('KRISTVAVE показывает разные кабинеты и вводит отчёт с выбранного объекта',async t=>{
   const {app,browser}=await setupBrowser(t);
   assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'North_Builder',weeklyNorm:5})).status,200);
