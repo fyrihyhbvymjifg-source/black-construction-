@@ -101,7 +101,7 @@ export function Chart({ data, days, setDays }: { data?: Dashboard; days: number;
         </svg>
         {!hasActivity && <div className="plot-empty"><ChartNoAxesCombined size={25}/><span>{data ? 'За этот период сумма не менялась' : 'Данные доступны после входа'}</span></div>}
         {hover && <output className="plot-tooltip" style={{ '--plot-x': x(hoverIndex)/6 + '%' } as CSSProperties}>{chartDate.format(new Date(hover.day+'T00:00:00Z'))} · {rub(hover.value)}</output>}
-        <div className="plot-dates" aria-hidden="true">{(points.length ? points.filter((_,i) => i % dateStep === 0 || i === points.length-1).map(p=>p.day) : ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).map(day => <span key={day}>{data ? chartDate.format(new Date(day+'T00:00:00Z')) : day}</span>)}</div>
+        <div className="plot-dates" aria-hidden="true">{(points.length ? points.filter((_,i) => i % dateStep === 0 || i === points.length-1).map(p=>p.day) : ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).map(day => <span key={day}>{points.length ? chartDate.format(new Date(day+'T00:00:00Z')) : day}</span>)}</div>
         {hasActivity && <label className="visually-hidden">Выбрать день графика<input type="range" min="0" max={points.length-1} value={hoverIndex < 0 ? 0 : hoverIndex} onFocus={()=>setSelected(current=>current??0)} onChange={event => setSelected(Number(event.target.value))}/></label>}
       </div>
     </div>

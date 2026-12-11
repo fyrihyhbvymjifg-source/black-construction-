@@ -14,7 +14,7 @@ import { resolve } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { Problem, telegramIdentity } from './auth.js';
-import { authenticWebhook, handleUpdate, telegramApi, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
+import { authenticWebhook, handleUpdate, telegramApi, telegramBotLink, telegramScreenshots, TelegramError, type ScreenshotStore, type TelegramCall } from './bot.js';
 import { telegramGroupInvite, type Config } from './config.js';
 import { actorFor, audit, enqueue, company, completedReport, cooldownPattern, deferReview, imageFrom, payout, reportSelect, requireRole, review, snapshot, submit, take, transaction, type Actor } from './domain.js';
 
@@ -48,6 +48,7 @@ async function screenshot(req: Request, name: string, required = false): Promise
 export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' | 'OWNER_ID'> & Partial<Pick<Config,'PUBLIC_URL' | 'TELEGRAM_WEBHOOK' | 'GROUP_INVITE_URL'>>) | null,
   screenshots?: ScreenshotStore, telegramTransport?: TelegramCall) {
   const storage = screenshots ?? (config && telegramScreenshots(config.BOT_TOKEN));
+  const telegram = telegramTransport ?? (config && telegramApi(config.BOT_TOKEN));
   const app = express();
   const api = express.Router();
   app.disable('x-powered-by');
@@ -60,14 +61,21 @@ export function createApp(pool: Pool | null, config: (Pick<Config, 'BOT_TOKEN' |
     if (pool) await pool.query('SELECT 1');
     res.json({ ok: true, mode: pool ? 'telegram' : 'preview' });
   });
+  app.get('/bot', async (req,res) => {
+    const start=req.query.start;
+    if(!telegram) throw new Problem(404,'Telegram-бот не подключён к этой сборке.');
+    const link=await telegramBotLink(telegram,start==='report'||start==='contest'?start:undefined).catch(()=>undefined);
+    if(!link) throw new Problem(503,'Ссылка на бота временно недоступна.');
+    res.set('Cache-Control','no-store').redirect(link);
+  });
   app.post('/telegram/webhook', express.json({ limit:'128kb' }), async (req,res) => {
-    if (!pool || !config?.PUBLIC_URL || !config.TELEGRAM_WEBHOOK ||
+    if (!pool || !telegram || !config?.PUBLIC_URL || !config.TELEGRAM_WEBHOOK ||
       !authenticWebhook(config.BOT_TOKEN,req.get('X-Telegram-Bot-Api-Secret-Token'))) {
       throw new Problem(403,'Доступ закрыт.');
     }
     if (!Number.isSafeInteger(req.body?.update_id)) throw new Problem(400,'Некорректное обновление Telegram.');
     try {
-      await handleUpdate(pool,telegramTransport ?? telegramApi(config.BOT_TOKEN),
+      await handleUpdate(pool,telegram,
         { OWNER_ID:config.OWNER_ID,PUBLIC_URL:config.PUBLIC_URL },req.body,storage?.download.bind(storage));
     } catch (error) {
       if (!(error instanceof TelegramError) || ![400,403].includes(error.apiCode)) throw error;

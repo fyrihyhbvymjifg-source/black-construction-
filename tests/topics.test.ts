@@ -103,7 +103,7 @@ test('Кнопки меню обновляют одно сообщение, вк
   assert.equal(calls.at(-1)?.method,'answerCallbackQuery');
   assert.equal(calls.at(-1)?.payload.show_alert,undefined);
   await tap(deputy,'menu:home');
-  assert.equal(edited()?.text,home?.text);
+  assert.match(String(edited()?.text),/Подайте отчёт или проверьте свои начисления/);
   assert.match(JSON.stringify(edited()?.reply_markup),/"inline_keyboard".*menu:more/);
   await tap(deputy,'contest:menu');
   assert.match(String(edited()?.text),/Конкурс/);

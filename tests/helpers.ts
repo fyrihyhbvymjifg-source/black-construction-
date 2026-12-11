@@ -72,6 +72,7 @@ export async function setup() {
       return bytes;
     },
   },async <T>(method: string,payload:unknown)=>{
+    if(method==='getMe') return {id:70001,username:'IndependentConstructionBot'} as T;
     telegramMessages.push(payload);
     return (method==='sendMessage' ? {message_id:9000+telegramMessages.length} : undefined) as T;
   }).listen(0,'127.0.0.1');

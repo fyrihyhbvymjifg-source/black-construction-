@@ -88,6 +88,7 @@ export function TakeDialog({ data, report, initialKind, close, refresh }: {data:
   const [storage,setStorage]=useState<'loading'|'ready'|'saving'|'saved'|'unavailable'>('loading');
   const [online,setOnline]=useState(navigator.onLine);
   const [sending,setSending]=useState(false);
+  const [conflict,setConflict]=useState(false);
   const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [fileError,setFileError]=useState('');
   const closing=useRef(false);
@@ -100,6 +101,7 @@ export function TakeDialog({ data, report, initialKind, close, refresh }: {data:
       if(!mounted) return;
       if(saved&&saved.reportVersion===report?.version) {
         current.current=saved;setDraft(saved);setStorage('saved');
+        setConflict(!report && Boolean(initialKind && initialKind!==saved.kind));
       } else setStorage('ready');
     }).catch(()=>{if(mounted)setStorage('unavailable');});
     function updateConnection() {setOnline(navigator.onLine);}
@@ -111,7 +113,7 @@ export function TakeDialog({ data, report, initialKind, close, refresh }: {data:
       window.removeEventListener('online',updateConnection);
       window.removeEventListener('offline',updateConnection);
     };
-  },[draftKey,report?.version]);
+  },[draftKey,report?.version,initialKind]);
 
   function update(patch:Partial<ReportDraft>) {
     const next={...current.current,...patch};
@@ -176,6 +178,15 @@ export function TakeDialog({ data, report, initialKind, close, refresh }: {data:
   const first=photos.start?.file;
   const second=photos.end?.file;
   if(storage==='loading') return <ConstructionFrame step={1} close={close}><p role="status">Открываем черновик…</p></ConstructionFrame>;
+  if(conflict&&initialKind) return <ConstructionFrame step={step} close={close}>
+    <div className="draft-conflict">
+      <strong>Сохранён другой тип стройки</strong>
+      <p>Вы выбрали «{kindLabels[initialKind]}». На устройстве есть черновик «{kindLabels[kind]}», шаг {step} из {steps.length}.</p>
+      <button type="button" className="primary" onClick={()=>setConflict(false)}>Продолжить черновик</button>
+      <button type="button" className="secondary" onClick={()=>{setConflict(false);changeStep(1);}}>Вернуться к выбору типа</button>
+      <small>При смене типа счёт и фото сохранятся. Проверьте их перед отправкой.</small>
+    </div>
+  </ConstructionFrame>;
   return <ConstructionFrame step={step} close={()=>{if(!sending)close();}} back={!sending&&step>1?()=>changeStep(step-1):undefined}>
     <div className="draft-status" role="status">
       <span>{storage==='unavailable'?'Память устройства недоступна. Оставьте форму открытой до отправки.':

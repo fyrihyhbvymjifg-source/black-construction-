@@ -77,6 +77,28 @@ export function telegramApi(token: string): TelegramCall {
   };
 }
 
+const botIdentities = new WeakMap<TelegramCall,Promise<string|undefined>>();
+export async function telegramBotLink(send:TelegramCall,start?:'report'|'contest') {
+  let identity=botIdentities.get(send);
+  if(!identity) {
+    identity=send<{username?:string}>('getMe',{}).then(bot=>{
+      if(bot?.username && /^[a-zA-Z0-9_]{5,32}$/.test(bot.username)) return bot.username;
+      botIdentities.delete(send);
+    },error=>{
+      botIdentities.delete(send);
+      throw error;
+    });
+    botIdentities.set(send,identity);
+  }
+  const username=await identity;
+  return username ? 'https://t.me/'+username+(start?'?start='+start:'') : undefined;
+}
+
+async function groupBotButton(send:TelegramCall,text:string,start:'report'|'contest') {
+  const url=await telegramBotLink(send,start).catch(()=>undefined);
+  return url ? {reply_markup:{inline_keyboard:[[{text,url}]]}} : {};
+}
+
 export type ScreenshotStore = {
   upload(chat: string, stage: 'start' | 'end', image: Image): Promise<TelegramPhoto>;
   download(fileId: string): Promise<Buffer>;
@@ -278,7 +300,7 @@ export async function handleUpdate(pool: Pool, send: TelegramCall, config: Pick<
     const profile=(await pool.query('SELECT nickname,account FROM deputies WHERE telegram_id=$1 AND NOT blocked AND removed_at IS NULL',[String(msg.from.id)])).rows[0];
     const template=profile?reportForm.replace('ваш игровой ник',()=>profile.nickname).replace('Банковский счёт: ___',()=> 'Банковский счёт: '+(profile.account||'___')):reportForm;
     const prompt = await send<{message_id?:number}>('sendMessage', { ...destination, text: template,
-      reply_markup: { inline_keyboard: [[{ text:'Открыть форму в боте', url:'https://t.me/BlackConstructionManagerBot?start=report' }]] },
+      ...await groupBotButton(send,'Открыть форму в боте','report'),
     });
     const ids = [msg.message_id,prompt?.message_id].filter((id):id is number=>typeof id==='number' && id>0);
     await rememberReportPrompts(pool,String(msg.chat.id),topic,msg.from.id,ids);
@@ -681,8 +703,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
         const text = await contestAnnouncement(db,data.id,settings.timezone);
         if (text) {
           await send('sendMessage',{...target(settings.group_id,settings.stats_topic),
-            text,
-            reply_markup:{inline_keyboard:[[{text:'Таблица конкурса',url:'https://t.me/BlackConstructionManagerBot?start=contest'}]]}});
+            text,...await groupBotButton(send,'Таблица конкурса','contest')});
           deliveryResult='sent';
         }
       } else if(event.kind==='contest_results' && settings.group_id) {
@@ -692,7 +713,7 @@ export async function deliverNext(pool: Pool, send: TelegramCall, config: Pick<C
         await send('sendMessage',{...target(settings.group_id,settings.stats_topic),text:[
           '🏆 Итоги конкурса «'+board.contest?.settings.title+'»',...leaders,
           ...(leaders.length?[]:['В зачёте нет строек.']),...(brigades.length?['\nБригады',...brigades]:[]),
-        ].join('\n'),reply_markup:{inline_keyboard:[[{text:'Открыть таблицу',url:'https://t.me/BlackConstructionManagerBot?start=contest'}]]}});
+        ].join('\n'),...await groupBotButton(send,'Открыть таблицу','contest')});
         deliveryResult='sent';
       } else if (event.kind === 'stats' && settings.group_id) {
         const leaders=Number(data.days)===7?(await db.query(`SELECT d.nickname,count(*)::int AS count FROM reports r JOIN deputies d ON d.telegram_id=r.deputy_id

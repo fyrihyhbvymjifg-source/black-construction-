@@ -203,7 +203,7 @@ test('PostgreSQL: доступ, стройки, премии, Telegram и ауд
 });
 
 test('Отчёт из темы Telegram и из Mini App без балансов', async t => {
-  const { call,pool,close,webhook,telegramMessages } = await setup();
+  const { url,call,pool,close,webhook,telegramMessages } = await setup();
   t.after(close);
   const post = (path:string,body:object,from=owner) => call(path,from,'POST',body);
   assert.equal((await post('/owner/team',{telegramId:String(deputy),nickname:'Merri_Vilson',weeklyNorm:5})).status,200);
@@ -217,8 +217,12 @@ test('Отчёт из темы Telegram и из Mini App без балансов
     photo:[{file_id:'telegram-file-'+n,file_unique_id:'unique-'+n}],
   }}));
   assert.equal((await webhook(text,false)).status,403);
-  assert.equal((await webhook({update_id:699,message:{...base,message_id:309,text:'/отчёт@BlackConstructionManagerBot'}})).status,204);
+  assert.equal((await webhook({update_id:699,message:{...base,message_id:309,text:'/отчёт@IndependentConstructionBot'}})).status,204);
   assert.match(JSON.stringify(telegramMessages.at(-1)),/Добавьте два фото/);
+  assert.match(JSON.stringify(telegramMessages.at(-1)),/https:\/\/t\.me\/IndependentConstructionBot\?start=report/);
+  const bot=await fetch(url+'/bot?start=contest',{redirect:'manual'});
+  assert.equal(bot.status,302);
+  assert.equal(bot.headers.get('location'),'https://t.me/IndependentConstructionBot?start=contest');
   assert.match(JSON.stringify(telegramMessages.at(-1)),/Банковский счёт: ___.*Окончание КД: ___/);
   assert.doesNotMatch(JSON.stringify(telegramMessages.at(-1)),/330772|15:51/);
   assert.equal((await webhook(text)).status,204);
@@ -281,8 +285,8 @@ test('Отчёт из темы Telegram и из Mini App без балансов
   }
   assert.equal((await pool.query("SELECT count(*) FROM reports WHERE cooldown='16:52'")).rows[0].count,'1');
   for (const [user,command,expected] of [
-    [owner,'/start',/"keyboard".*view=review.*view=broadcasts.*view=payments.*⋯ Ещё/],
-    [deputy,'/start',/"keyboard".*flow=construction.*view=payments.*⋯ Ещё/],
+    [owner,'/start',/"keyboard".*Проверить отчёты.*Рассылки.*Выплаты.*⋯ Ещё/],
+    [deputy,'/start',/"keyboard".*Подать отчёт.*Мои выплаты.*⋯ Ещё/],
     [deputy,'/отчет',/flow:high/],
   ] as const) {
     assert.equal((await webhook({update_id:800,message:{from:{id:user},chat:{id:user,type:'private'},text:command}})).status,204);

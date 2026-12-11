@@ -417,7 +417,7 @@ test('Публичный экран: desktop и Android, навигация и �
     const context = await browser.newContext(options);
     const {page,errors} = await open(context,app.url);
     await page.getByRole('heading',{name:'KRISTVAVE'}).waitFor();
-    assert.equal(await page.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'https://t.me/BlackConstructionManagerBot');
+    assert.equal(await page.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'/bot');
     await fits(page);
     if (process.env.BC_SCREENSHOT_PREFIX) await page.screenshot({path:process.env.BC_SCREENSHOT_PREFIX+index+'.png'});
     await navigation(page,index===0,'Отчёты');
@@ -707,6 +707,12 @@ test('Мобильный черновик сохраняет счёт и фот�
   await dialog.getByRole('img',{name:'Скриншот 2 перед отправкой'}).waitFor();
   await context.setOffline(false);
   await page.reload();
+  await page.getByRole('region',{name:'Подача отчёта о стройке'}).getByRole('button',{name:/Средняя стройка/}).click();
+  await dialog.getByText('Сохранён другой тип стройки').waitFor();
+  await dialog.getByRole('button',{name:'Продолжить черновик'}).click();
+  await dialog.getByText('BANK-OFFLINE',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
   await openWizard();
   await dialog.getByText('BANK-OFFLINE',{exact:true}).waitFor();
   await dialog.getByRole('img',{name:'Скриншот 1 перед отправкой'}).waitFor();
@@ -777,5 +783,36 @@ test('Заставка KRISTVAVE ждёт кабинет, поддерживае
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.equal(await hero.evaluate(node=>getComputedStyle(node,'::before').animationName),'none');
   assert.equal(await pause.count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test('Очередь отделяет отложенные отчёты и сбрасывает несовместимые фильтры',async t=>{
+  const {app,browser}=await setupBrowser(t);
+  assert.equal((await app.call('/owner/team',owner,'POST',{telegramId:String(deputy),nickname:'Later_Builder',weeklyNorm:2})).status,200);
+  const saved=await app.call('/reports/complete',deputy,'POST',await form({
+    requestId:randomUUID(),kind:'medium',account:'BANK-55',cooldown:'18:30',
+  },{start:'#8594af',end:'#302090'}));
+  assert.equal(saved.status,200);
+  const {id}=await saved.json();
+  const date=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+  assert.equal((await app.call('/reports/'+id+'/defer',owner,'POST',{version:1,date})).status,200);
+  const context=await browser.newContext({viewport:{width:320,height:667},reducedMotion:'reduce'});
+  const {page,errors}=await open(context,app.url,owner);
+  const hero=page.locator('.workspace-hero');
+  await hero.getByText('Нет срочных отчётов').waitFor();
+  await hero.getByRole('button',{name:/Отложено · 1/}).click();
+  await page.getByRole('button',{name:/Средняя · Later_Builder/}).waitFor();
+  const later=page.getByRole('checkbox',{name:/Отложенные отчёты/});
+  const unpaid=page.getByRole('checkbox',{name:/Остаток к выплате/});
+  assert.ok(await later.isChecked());
+  await unpaid.check();
+  assert.ok(!await later.isChecked());
+  assert.equal(await page.getByLabel('Статус отчёта').inputValue(),'approved');
+  await page.getByText('Отчётов пока нет',{exact:true}).waitFor();
+  await page.getByLabel('Статус отчёта').selectOption('submitted');
+  assert.ok(!await unpaid.isChecked());
+  await page.getByRole('button',{name:'Сбросить фильтры'}).click();
+  await page.getByRole('button',{name:/Средняя · Later_Builder/}).waitFor();
+  await fits(page);
   assert.deepEqual(errors,[]);
 });

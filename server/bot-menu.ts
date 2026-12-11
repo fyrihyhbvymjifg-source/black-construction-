@@ -159,7 +159,8 @@ export function replyMenu(publicUrl:string,role:MenuRole,more=false,options:Menu
   // Telegram launches reply-keyboard Web Apps without signed user data.
   const keyboard=replyRows(role,more,options).map(row=>row.map(({text})=>({text})));
   return {
-    text:role==='candidate'?candidateMenu().text:memberMenu(publicUrl,role,more).text,
-    reply_markup:{keyboard,resize_keyboard:true,one_time_keyboard:false,is_persistent:false},
+    text:role==='candidate'?candidateMenu().text:more?'KRISTVAVE · Ещё\nВыберите раздел или нажмите «Назад».':
+      role==='owner'?'KRISTVAVE · Владелец\nПроверка отчётов, выплаты и команда.':'KRISTVAVE · Заместитель\nПодайте отчёт или проверьте свои начисления.',
+    reply_markup:{keyboard,input_field_placeholder:role==='candidate'?'Заявка или вопрос':more?'Выберите раздел или вернитесь назад':'Выберите действие в меню',resize_keyboard:true,one_time_keyboard:false,is_persistent:false},
   };
 }

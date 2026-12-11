@@ -42,14 +42,14 @@ export type Dashboard = {
   total: Totals; period: Totals; points: { day: string; value: string; profit: string; premium: string; rent?:string; count?:number }[];
   rateBreakdown?:{high_revenue:string;medium_revenue:string;high_accrued:string;medium_accrued:string};
   active: Report | null; profile: Deputy | null; reports: Report[]; more: boolean; payments: Report[];
-  morePayments: boolean; reviewCount: number; serverTime: string;
+  morePayments: boolean; reviewCount: number; deferredCount?: number; serverTime: string;
 };
 export type Audit = { rows: { id: string; actor: string; action: string; detail: Record<string, unknown>; created_at: string }[]; more: boolean };
 type TelegramWebApp = { initData: string; ready: () => void; expand: () => void; setHeaderColor?: (color: string) => void; setBackgroundColor?: (color: string) => void;
   HapticFeedback?:{impactOccurred?:(kind:'light')=>void;notificationOccurred?:(kind:'success')=>void} };
 export const telegram = (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp;
 export const initData = telegram?.initData ?? '';
-export const botUrl = 'https://t.me/BlackConstructionManagerBot';
+export const botUrl = '/bot';
 export function haptic(kind:'light'|'success') {
   try {
     if(kind==='success') telegram?.HapticFeedback?.notificationOccurred?.('success');

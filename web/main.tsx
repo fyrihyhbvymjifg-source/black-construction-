@@ -12,12 +12,14 @@ import { AnimatePresence, Empty, Logo, Modal, motion, Notice, Pagination, Panel,
 import { Overview } from './overview.js';
 import { AnnouncementCard } from './announcement.js';
 import { ScenicHero } from './scenic-hero.js';
-import { CabinetProfile, DeputySites } from './cabinet-header.js';
+import { reportCount, reportFilters, reviewQueues } from './queues.js';
+import { CabinetProfile, DeputySites, OwnerShift } from './cabinet-header.js';
 import './operations.css';
 import './contest.css';
 import './upgrade.css';
 import './workspace.css';
 import './kristvave.css';
+import './shift.css';
 
 const AnalyticsPage = lazy(() => import('./pages.js').then(module => ({default:module.AnalyticsPage})));
 const History = lazy(() => import('./pages.js').then(module => ({default:module.History})));
@@ -108,7 +110,7 @@ function Shortcuts({data,navigate,openConstruction}:{data:Dashboard;navigate:(pa
   const [customize,setCustomize]=useState(false);
   const actions=[
     {id:'reports',icon:ClipboardList,label:owner?'На проверке':data.active?'Продолжить отчёт':'Подать отчёт',
-      note:owner?data.reviewCount+' отчётов':data.active?'Черновик стройки':'Два скриншота и форма',run:()=>owner?navigate('reports','submitted'):openConstruction()},
+      note:owner?reportCount(reviewQueues(data).ready):data.active?'Черновик стройки':'Два скриншота и форма',run:()=>owner?navigate('reports','submitted'):openConstruction()},
     {id:'analytics',icon:BarChart3,label:owner?'Аналитика':'Моя аналитика',note:owner?'Доходы и результаты':'Мои результаты',run:()=>navigate('analytics')},
     {id:'contest',icon:Trophy,label:'Конкурс команды',note:'Баллы и таблица участников',run:()=>navigate('contest')},
     {id:'today',icon:CalendarDays,label:'Сегодня',note:'Задачи и дедлайны',run:()=>navigate('today')},
@@ -143,6 +145,7 @@ function App() {
   const [page,setPage] = useState<Page>(()=>initialView==='review'?'reports':links.find(link=>link.id===initialView)?.id ?? 'overview');
   const [linkedSection,setLinkedSection]=useState(initialParams.get('section'));
   const [data,setData] = useState<Dashboard>();
+  const [loadedQuery,setLoadedQuery]=useState('');
   const [issue,setIssue] = useState('');
   const [period,setPeriod] = useState(7);
   const [reportPage,setReportPage] = useState(0);
@@ -213,6 +216,14 @@ function App() {
   const [unpaid,setUnpaid]=useState(false);
   const [reportDeputy,setReportDeputy]=useState('');
   const query = '/dashboard?days='+period+'&page='+reportPage+'&filter='+filter+'&search='+encodeURIComponent(searchQuery)+'&kind='+kind+'&queue='+(deferred?'deferred':'ready')+'&unpaid='+(unpaid?'1':'0')+(archiveMonth?'&month='+archiveMonth:'')+(reportDeputy?'&deputy='+reportDeputy:'');
+  const waitingForReports=loadedQuery!==query||search!==searchQuery;
+  function changeFilters(choice:Parameters<typeof reportFilters>[1]) {
+    const next=reportFilters({filter,deferred,unpaid},choice);
+    setFilter(next.filter);
+    setUnpaid(next.unpaid);
+    setDeferred(next.deferred);
+    setReportPage(0);
+  }
   const dashboardRequest = useRef<AbortController|null>(null);
 
   const notify = useCallback((message:string) => {
@@ -232,7 +243,7 @@ function App() {
     try {
       const current = await api<Dashboard>(query,'GET',undefined,request.signal);
       if (request.signal.aborted) return;
-      setData(current);setIssue('');
+      setData(current);setLoadedQuery(query);setIssue('');
     } catch (error) {
       if (dashboardRequest.current!==request || (request.signal.aborted && !timedOut)) return;
       if (error instanceof ApiError && [401,403].includes(error.status)) {
@@ -301,7 +312,7 @@ function App() {
     (link.id!=='broadcasts'||Boolean(data)) &&
     (!('reviewer' in link) || Boolean(data?.actor.reviewer)));
   const tab = navigation.find(item=>item.id===page) ?? links[0];
-  const review = data?.reviewCount ?? 0;
+  const review = data ? reviewQueues(data).ready : 0;
   const timezone = data?.company.timezone ?? 'Europe/Moscow';
   const reportAction = data?.active ? 'Продолжить отчёт' : 'Подать отчёт';
   const assignedTraining=!owner&&!data?.profile?.training?.completed_at?data?.profile?.training:null;
@@ -317,6 +328,7 @@ function App() {
     else setTaking(true);
   }
   function go(next:Page, initial:Status|'all'='all') {
+    if(next!==tab.id) haptic('light');
     setLinkedSection(null);
     setArchiveMonth('');setDeferred(false);setUnpaid(false);setReportDeputy('');
     setLinkedReport(null);
@@ -367,12 +379,8 @@ function App() {
           <CabinetProfile data={data} open={()=>go(owner?'team':'profile')}/>
           <div className="cabinet-title"><h1>Обзор</h1><p>{owner?'Ключевые показатели компании':'Ваши стройки, премии и отчёты'}</p></div>
           {data.announcement&&<AnnouncementCard item={data.announcement} timezone={timezone} navigate={go}/>}
-          {owner?<ScenicHero workspace><div className="hero-inner">
-            <h2>Строительная компания<br/>на BLACK RUSSIA</h2>
-            <div className="hero-entry-actions"><button className="primary hero-action" onClick={()=>go('reports','submitted')}>
-              <ClipboardList size={17}/> Проверить отчёты <ArrowRight size={16}/>
-            </button><button className="secondary hero-action" onClick={()=>go('today')}><CalendarDays size={17}/> Сегодня</button></div>
-          </div></ScenicHero>:<DeputySites data={data} openReport={openConstructionReport} choose={kind=>{openConstructionReport();setInitialKind(kind);}}
+          {owner?<OwnerShift data={data} review={()=>go('reports','submitted')} today={()=>go('today')}
+            later={()=>{go('reports','submitted');setDeferred(true);}}/>:<DeputySites data={data} openReport={openConstructionReport} choose={kind=>{openConstructionReport();setInitialKind(kind);}}
             training={assignedTraining} openTraining={()=>{if(assignedTraining)setTraining(assignedTraining);}}/>}
         </div>}
         {tab.id==='overview'&&!data&&<ScenicHero><div className="hero-inner">
@@ -398,16 +406,20 @@ function App() {
           {tab.id!=='overview' && !data && <Panel title="Кабинет компании"><Empty icon={LockKeyhole} title="Требуется вход через Telegram" note="Откройте Mini App кнопкой в боте."/>
             <a className="primary inline-action" href={botUrl} target="_blank" rel="noreferrer"><Send size={17}/> Открыть в Telegram</a></Panel>}
           {data && tab.id==='reports' && <Panel title="Журнал отчётов" subtitle={owner?'Проверка и история строительных работ':'Отчёты и текущие стройки'} action={!owner ? <button className="primary" onClick={openConstructionReport}>{reportAction}</button> : undefined}>
-            <div className="report-tools"><label className="search-field">Поиск по нику или ID<input type="search" value={search} maxLength={64} placeholder="Найти отчёт…" onChange={event=>setSearch(event.target.value)}/></label><div className="segments kind-filter" aria-label="Тип стройки">{[['all','Все стройки'],['high','Высокие'],['medium','Средние']].map(([value,label])=><button key={value} aria-pressed={kind===value} className={kind===value?'current':''} onClick={()=>{setKind(value);setReportPage(0);}}>{label}</button>)}</div></div><div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{setFilter(event.target.value as Status|'all');setDeferred(false);setReportPage(0);}}><option value="all">Все статусы</option>
+            <div className="report-tools"><label className="search-field">Поиск по нику или ID<input type="search" value={search} maxLength={64} placeholder="Найти отчёт…" onChange={event=>setSearch(event.target.value)}/></label><div className="segments kind-filter" aria-label="Тип стройки">{[['all','Все стройки'],['high','Высокие'],['medium','Средние']].map(([value,label])=><button key={value} aria-pressed={kind===value} className={kind===value?'current':''} onClick={()=>{setKind(value);setReportPage(0);}}>{label}</button>)}</div></div><div className="filter"><label>Статус отчёта <select value={filter} onChange={event=>{changeFilters({status:event.target.value as Status|'all'});}}><option value="all">Все статусы</option>
               {Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label></div>
             <div className="report-entry-filters">
               {owner&&<ReportDeputyFilter selected={reportDeputy} change={id=>{setReportDeputy(id);setReportPage(0);}}/>}
               <label>Месяц архива <input type="month" value={archiveMonth} onChange={event=>{setArchiveMonth(event.target.value);setReportPage(0);}}/></label>
-              <label className="checkbox"><input type="checkbox" checked={unpaid} onChange={event=>{setUnpaid(event.target.checked);if(event.target.checked)setDeferred(false);setReportPage(0);}}/> Остаток к выплате</label>
-              {owner&&<label className="checkbox"><input type="checkbox" checked={deferred} onChange={event=>{setDeferred(event.target.checked);if(event.target.checked){setFilter('submitted');setUnpaid(false);}setReportPage(0);}}/> Отложенные отчёты</label>}
+              <label className="checkbox"><input type="checkbox" checked={unpaid} onChange={event=>{changeFilters({unpaid:event.target.checked});}}/> Остаток к выплате</label>
+              {owner&&<label className="checkbox"><input type="checkbox" checked={deferred} onChange={event=>{changeFilters({deferred:event.target.checked});}}/> Отложенные отчёты {data.deferredCount?('· '+data.deferredCount):''}</label>}
             </div>
-            <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
-            <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
+            {(search||filter!=='all'||kind!=='all'||archiveMonth||reportDeputy||deferred||unpaid)&&
+              <button type="button" className="text-button clear-filters" onClick={()=>go('reports')}><X size={15}/> Сбросить фильтры</button>}
+            {waitingForReports ? (!issue&&<Loading/>) : <>
+              <ReportList reports={data.reports} timezone={timezone} select={setReport}/>
+              <Pagination page={reportPage} more={data.more} onChange={setReportPage}/>
+            </>}
           </Panel>}
           {data && tab.id==='analytics' && <AnalyticsPage data={data} days={period} setDays={setPeriod} select={setReport}/>}
           {data && tab.id==='contest' && <ContestPage data={data}/>}
@@ -425,9 +437,9 @@ function App() {
         </motion.div>
       </main>
     </div>
-    <nav inert={drawerOpen} className="bottom-nav" aria-label="Быстрая навигация">{navigation.filter(item=>primaryNavigation.includes(item.id)).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
+    <nav inert={drawerOpen} className="bottom-nav" data-tab={primaryNavigation.includes(tab.id)?primaryNavigation.indexOf(tab.id):4} aria-label="Быстрая навигация">{navigation.filter(item=>primaryNavigation.includes(item.id)).map(item=><button className={tab.id===item.id?'selected':''} key={item.id} onClick={()=>go(item.id)} aria-current={tab.id===item.id?'page':undefined}>
       <item.icon size={20}/><span>{item.label}</span></button>)}
-      <button onClick={()=>setDrawer(!drawer)} aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={20}/><span>Меню</span></button>
+      <button className={!primaryNavigation.includes(tab.id)?'selected':undefined} onClick={()=>setDrawer(!drawer)} aria-controls="workspace-menu" aria-expanded={drawerOpen}><Menu size={20}/><span>Меню</span></button>
     </nav>
     <Suspense fallback={<Loading/>}>
     {training&&data&&<TrainingLesson key={training==='preview'?training:training.id}
